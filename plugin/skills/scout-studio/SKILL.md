@@ -1,6 +1,6 @@
 ---
 name: scout-studio
-description: Show the person a precise spot on a screenshot you took, instead of describing where to look. Use after you take a screenshot of a page or window and want the person to look at one control, row or area, or when they ask what you saw or which screens you took.
+description: Show the person a precise spot on a screenshot you took, instead of describing where to look, and present work you drive so they can follow it live. Use after you take a screenshot of a page or window and want the person to look at one control, row or area; when they ask what you saw or which screens you took; or when you are about to drive a browser, an app or a walkthrough they may want to watch.
 ---
 
 # Scout Studio
@@ -18,6 +18,16 @@ Scout Studio keeps the screenshots this session took. Its tools let you show the
 - The person asks where something is: point at it instead of describing its position.
 
 Always give the person the link `point` returns, even when the host shows the view; the link opens the same spot in Scout Studio, where the reply goes back to this session.
+
+## Present while you drive
+
+When you drive a browser, an app or a walkthrough the person may want to watch, present it:
+
+1. `present_start` with a short title. Give the person the link it returns.
+2. Before each step, `beat` with what you are about to do, in one sentence. When a screenshot shows where, pass `screen` (or "latest") and the spot, as for `point`, aimed at what is about to change. Leave them out for words only.
+3. After the last step, `present_end` with what came of it.
+
+Keep beats to the steps that matter, not every click. A reply on a beat arrives as a note; read it with `feedback` and keep going. Without MCP, the same three steps run from a shell: `npx github:openscout-app/studio present start|beat|end`.
 
 ## Notes
 

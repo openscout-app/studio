@@ -143,6 +143,21 @@ The same tools also come as a plugin, in `plugin/`, listed in the `openscout` ma
 
 The plugin and launcher expose the same tools. If you add a plugin after standalone registration, remove the standalone entry through that host’s MCP settings.
 
+## Present the work an agent drives
+
+While an agent drives a browser, an app or a walkthrough, the person can follow along live. The agent calls `present_start` and gives the person the link it returns (`http://localhost:4801/live/l_…`). Before each step it calls `beat` with what it is about to do, and optionally a screen and a spot, the same way `point` takes them. `present_end` closes the page with what came of the work.
+
+The page shows the newest beat large, with the spot marked on its screen, and the beats in order down the side. Each beat appears as it is made, without a reload. Picking an older beat holds it until **Follow**. A reply on a beat goes to the session as a note that names the beat it answers; the agent reads it with `feedback`. Starting a new presentation ends the one the session left going. Presentations are kept in `~/.openscout/.studio/presents.json`.
+
+From a shell:
+
+```sh
+npx github:openscout-app/studio present start --session <handle> --title "Checking the sign-in flow"
+npx github:openscout-app/studio present beat --session <handle> --say "Typing a wrong password" --screen latest --at 640,410
+npx github:openscout-app/studio present end --session <handle> --result "The error shows under the field."
+```
+
+
 ## Checks
 
 The [workspace UI package](ui/workspace/README.md) in this repository supplies

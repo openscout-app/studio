@@ -24,6 +24,7 @@ import {
 import { localShowById, localShowBytes } from "./artifacts.mjs";
 import { viewResponse } from "./show-view.mjs";
 import { events } from "./live.mjs";
+import { addBeat, endPresent, follow, present, presentsOf, replied, startPresent } from "./presents.mjs";
 
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 const LOOPBACK_IP = /^(?:127\.\d+\.\d+\.\d+|::1|\[::1\]|::ffff:127\.\d+\.\d+\.\d+)$/i;
@@ -219,6 +220,7 @@ export async function handle(req, res) {
     if (p === "/api/notes" && req.method === "GET") return send(res, 200, { notes: await notes() }), true;
     if (p === "/api/notes" && req.method === "POST") {
       const n = addNote(await body(req));
+      if (n?.re?.startsWith("l_")) replied(n.re).catch(() => {});
       return send(res, n ? 200 : 400, n ? { note: n } : { error: "a note needs a session, a screen and some words" }), true;
     }
     if (p === "/api/feedback" && req.method === "POST") {
@@ -247,6 +249,25 @@ export async function handle(req, res) {
     const pm = p.match(/^\/api\/pointers\/(p_[a-z0-9]+)(\/seen)?$/);
     if (pm && req.method === "GET" && !pm[2]) { const ptr = await pointer(pm[1]); return send(res, ptr ? 200 : 404, ptr ? { pointer: ptr } : { error: "no such pointer" }), true; }
     if (pm && req.method === "POST" && pm[2]) return send(res, 200, { pointer: markSeen(pm[1]) }), true;
+    // live presentations: a session narrates the work it drives, beat by beat
+    if (p === "/api/presents" && req.method === "GET") return send(res, 200, { presents: await presentsOf(sid) }), true;
+    if (p === "/api/presents" && req.method === "POST") {
+      try {
+        const pr = startPresent(await body(req));
+        return send(res, 200, { present: pr, url: `http://${req.headers.host}/live/${pr.id}` }), true;
+      } catch (e) { return send(res, 400, { error: String(e.message || e) }), true; }
+    }
+    const lm = p.match(/^\/api\/presents\/(l_[a-z0-9]+|current)(?:\/(beats|end|events))?$/);
+    if (lm && lm[1] === "current" && req.method === "GET") return send(res, 400, { error: "open a presentation by its id" }), true;
+    if (lm && req.method === "GET" && lm[2] === "events") return await follow(req, res, lm[1]), true;
+    if (lm && req.method === "GET" && !lm[2]) { const pr = await present(lm[1]); return send(res, pr ? 200 : 404, pr ? { present: pr } : { error: "no such presentation" }), true; }
+    if (lm && req.method === "POST" && (lm[2] === "beats" || lm[2] === "end")) {
+      try {
+        const b = await body(req);
+        const out = lm[2] === "beats" ? await addBeat(lm[1], b) : { present: await endPresent(lm[1], b) };
+        return send(res, 200, { ...out, url: `http://${req.headers.host}/live/${out.present.id}` }), true;
+      } catch (e) { return send(res, 400, { error: String(e.message || e) }), true; }
+    }
     send(res, 404, { error: "not found" });
   } catch (e) {
     send(res, 500, { error: String(e?.message || e) });

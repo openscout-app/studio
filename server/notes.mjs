@@ -64,6 +64,16 @@ function scout(args, timeout = 60e3) {
 export function message(n) {
   const where = `${Math.round(n.x * 100)}% across, ${Math.round(n.y * 100)}% down`;
   const of = n.screen.url ? ` of ${n.screen.url}` : n.screen.file ? ` (${n.screen.file})` : "";
+  if (n.re?.startsWith("l_")) {
+    return [
+      `A reply from Scout Studio to your live presentation ${n.re}, on a screen you took${of}, at ${where} [scout-studio:${n.id}].`,
+      ...(n.reSay ? ["", `Your beat said: ${n.reSay}`] : []),
+      "",
+      `They answered: ${n.text}`,
+      "",
+      `The screen is ${path.join(IMG, `${n.screen.hash}.${n.screen.ext}`)}. Answer here as usual, and keep presenting with beat.`,
+    ].join("\n");
+  }
   if (n.re) {
     return [
       `A reply from Scout Studio to what you pointed at on a screen you took${of}, at ${where} [scout-studio:${n.id}] (pointer ${n.re}).`,
@@ -149,7 +159,7 @@ export function feedback(session, note, reply) {
     pointer: n.re, answering: n.reSay, replies: n.directAnswers || [] }));
 }
 
-export function addNote({ session, harness, project, cwd, screen, x, y, text, re, reSay }) {
+export function addNote({ session, harness, project, cwd, screen, x, y, text, re, reSay, reBeat }) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,160}$/.test(session || "") || !screen?.hash || typeof text !== "string" || !text.trim()) return null;
   const n = {
     id: `n_${crypto.randomBytes(5).toString("hex")}`,
@@ -159,6 +169,10 @@ export function addNote({ session, harness, project, cwd, screen, x, y, text, re
     text: text.trim().slice(0, 4000), at: Date.now(), trail: [],
     // a reply to a pointer the session made: the session hears what it is an answer to
     ...(typeof re === "string" && /^p_[a-z0-9]+$/.test(re) ? { re, reSay: String(reSay || "").slice(0, 2000) } : {}),
+    // a reply to a beat of a live presentation the session is giving
+    ...(typeof re === "string" && /^l_[a-z0-9]+$/.test(re) ? {
+      re, reSay: String(reSay || "").slice(0, 2000), ...(typeof reBeat === "string" && /^b_[a-z0-9]+$/.test(reBeat) ? { reBeat } : {}),
+    } : {}),
   };
   // the session is told where the screen is, so it has to be on disk
   materialize(n.screen.hash, n.screen.ext);
