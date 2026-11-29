@@ -147,6 +147,8 @@ The plugin and launcher expose the same tools. If you add a plugin after standal
 
 While an agent drives a browser, an app or a walkthrough, the person can follow along live. The agent calls `present_start` and gives the person the link it returns (`http://localhost:4801/live/l_…`). Before each step it calls `beat` with what it is about to do, and optionally a screen and a spot, the same way `point` takes them. `present_end` closes the page with what came of the work.
 
+<img alt="A live presentation in Scout Studio: the newest beat's screen with its spot marked, three beats down the side, the result, and a reply sent to the session." src="docs/live-present.png">
+
 The page shows the newest beat large, with the spot marked on its screen, and the beats in order down the side. Each beat appears as it is made, without a reload. Picking an older beat holds it until **Follow**. A reply on a beat goes to the session as a note that names the beat it answers; the agent reads it with `feedback`. Starting a new presentation ends the one the session left going. Presentations are kept in `~/.openscout/.studio/presents.json`.
 
 From a shell:
