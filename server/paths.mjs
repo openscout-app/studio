@@ -15,6 +15,7 @@ export const IMG = path.join(HOME, "img");
 export const NOTES = path.join(HOME, "notes.json");
 export const CLAUDE_PROJECTS = process.env.SCOUT_STUDIO_CLAUDE_PROJECTS || process.env.SCOUT_CANVAS_CLAUDE_PROJECTS || path.join(os.homedir(), ".claude", "projects");
 export const POINTERS = path.join(HOME, "pointers.json");
+export const PRESENTS = path.join(HOME, "presents.json");
 
 /** The scout command (Scout's CLI, @openscout/scout). A Scout you installed yourself comes first, on
  * PATH or where Bun puts global packages; else the one Scout Studio depends on. */

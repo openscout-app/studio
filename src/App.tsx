@@ -17,6 +17,7 @@ import { Canvas } from "./Canvas";
 import { Library, type LibraryFilter } from "./Library";
 import { Arrival, Progress } from "./Loading";
 import { Stage } from "./Stage";
+import { Live } from "./Live";
 import { Reader } from "./Reader";
 import { layout, type Area } from "./scene";
 import { readPlace } from "./place";
@@ -29,7 +30,7 @@ interface StudioHostStatus extends ScoutThinStatusBase {
 }
 
 const STUDIO_PAGES: readonly ScoutPageTab[] = [
-  { id: "canvas", label: "Canvas", route: "/", icon: CanvasGlyph, match: (p) => p === "/" || p.startsWith("/p/") },
+  { id: "canvas", label: "Canvas", route: "/", icon: CanvasGlyph, match: (p) => p === "/" || p.startsWith("/p/") || p.startsWith("/live/") },
   { id: "library", label: "Library", route: "/library", icon: RecordGlyph },
 ];
 
@@ -46,6 +47,8 @@ function readHash(): Open | null {
 }
 /** /p/<id>: a pointer an agent made, to be fetched */
 const pointerId = () => location.pathname.match(/^\/p\/(p_[a-z0-9]+)\/?$/)?.[1];
+/** /live/<id>: a session presenting the work it drives */
+const liveId = (p: string) => p.match(/^\/live\/(l_[a-z0-9]+)\/?$/)?.[1];
 
 export function App() {
   // how far back: every visit starts short. Picking a window holds it for the visit; until then the canvas
@@ -66,6 +69,7 @@ export function App() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [query, setQuery] = useState(() => startParams.get("q") || "");
   const { pathname } = useBrowserLocation();
+  const live = !embedded ? liveId(pathname) : undefined;
   const isLibrary = !embedded && (pathname === "/library" || pathname.startsWith("/library/") || new URLSearchParams(location.search).get("view") === "library");
   const [reading, setReading] = useState<{ show: Show; shows?: Show[] } | null>(null);
   const [fanned, setFanned] = useState<Set<string>>(new Set());
@@ -301,7 +305,7 @@ export function App() {
   const surface = (
     <div className={`studio-standalone-surface${embedded ? " studio-standalone-surface--embed" : ""}`}>
       <main className="field">
-        {isLibrary ? (
+        {live ? <Live id={live} /> : isLibrary ? (
           <Library
             data={data}
             query={query}

@@ -59,6 +59,37 @@ export const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: "present_start",
+    description: "Start presenting the work you are about to drive, so the person can follow along live. Returns a link to give them: it opens Scout Studio on a live page that shows each beat as you add it. Then call `beat` before each step, and `present_end` when the work is done. Starting again ends the presentation you left going.",
+    inputSchema: { type: "object", properties: {
+      session: sessionInput,
+      title: { type: "string", description: "What you are doing, in a few words, such as \"Checking the sign-in flow\"." } } },
+  },
+  {
+    name: "beat",
+    description: "Add one beat to your live presentation: what you are about to do, or what you just saw, in one or two sentences. To show it on a screen, take a screenshot first and pass screen (or \"latest\") with x and y for the spot, the same way `point` takes them; add w and h for an area. Leave all of them out for words only.",
+    inputSchema: {
+      type: "object",
+      required: ["say"],
+      properties: {
+        session: sessionInput,
+        present: { type: "string", description: "The id from present_start. Default: this session's presentation that is going." },
+        say: { type: "string", description: "What is happening now: one or two sentences." },
+        screen: { type: "string", description: "A screen id from `screens`, or \"latest\". Leave out for words only." },
+        x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" },
+        unit: { type: "string", enum: ["px", "fraction"], description: "px (default): pixels of the screenshot. fraction: 0 to 1." },
+      },
+    },
+  },
+  {
+    name: "present_end",
+    description: "End your live presentation with what came of the work. The live page keeps the beats and shows the result; replies the person pinned on beats arrive through `feedback`.",
+    inputSchema: { type: "object", properties: {
+      session: sessionInput,
+      present: { type: "string", description: "The id from present_start. Default: this session's presentation that is going." },
+      result: { type: "string", description: "What came of it: one or two sentences." } } },
+  },
+  {
     name: "screen_image",
     description: "One of this session's screens as a JPEG, for Scout Studio's view in the thread. Use `screens` to find screens.",
     inputSchema: {
@@ -146,6 +177,26 @@ async function run(name, args = {}) {
       pointer: { id: p.id, box: p.box, say: p.say, screen: { hash: p.screen.hash, ext: p.screen.ext, w: p.screen.w, h: p.screen.h, url: p.screen.url, file: p.screen.file, tool: p.screen.tool } },
     });
   }
+  if (name === "present_start") {
+    const { present: pr, url } = await call(base, "POST", "/api/presents", { session: sid, title: args.title });
+    return text([
+      url,
+      "",
+      `Give the person this link. It opens a live page for "${pr.title}" (${pr.id}). Call beat before each step, with a screen and a spot when there is one, and present_end when the work is done.`,
+    ].join("\n"), { kind: "present", base, session: sid, url, present: { id: pr.id, title: pr.title } });
+  }
+  if (name === "beat") {
+    const shown = args.screen !== undefined || args.x !== undefined;
+    const { beat: b, url } = await call(base, "POST", `/api/presents/${encodeURIComponent(args.present || "current")}/beats`, {
+      session: sid, say: args.say,
+      ...(shown ? { screen: args.screen || "latest", ...(args.x !== undefined ? { at: { x: args.x, y: args.y, w: args.w || 0, h: args.h || 0, unit: args.unit || "px" } } : {}) } : {}),
+    });
+    return text(b.screen ? `Beat shown on screen ${b.screen.hash} at ${url}` : `Beat shown at ${url}`, { kind: "beat", url, beat: b });
+  }
+  if (name === "present_end") {
+    const { present: pr, url } = await call(base, "POST", `/api/presents/${encodeURIComponent(args.present || "current")}/end`, { session: sid, result: args.result });
+    return text(`Ended "${pr.title}" after ${pr.beats.length} beats. The page stays at ${url}. Use feedback to read replies.`, { kind: "present", url, present: { id: pr.id, title: pr.title, endedAt: pr.endedAt } });
+  }
   if (name === "pointers") {
     const { pointers } = await call(base, "GET", `/api/pointers?session=${encodeURIComponent(sid)}`);
     if (!pointers.length) return text("Nothing pointed at yet.");
@@ -167,7 +218,7 @@ export async function answer(m, tools = run) {
         protocolVersion: m.params?.protocolVersion || "2025-06-18",
         capabilities: { tools: {}, resources: {} },
         serverInfo: { name: "scout-studio", version: VERSION },
-        instructions: "Scout Studio shows the person the screenshots this session took. To show them something precise, call `point` with the spot and what to say, and give them the link it returns, instead of describing where to look.",
+        instructions: "Scout Studio shows the person the screenshots this session took. To show them something precise, call `point` with the spot and what to say, and give them the link it returns, instead of describing where to look. While you drive work the person may want to watch (a browser, an app, a walkthrough), call `present_start`, give them its link, add a `beat` before each step, and `present_end` when done.",
       } };
     }
     if (m.method === "ping") return { id: m.id, result: {} };

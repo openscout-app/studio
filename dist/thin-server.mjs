@@ -902,6 +902,7 @@ const IMG = path.join(HOME, "img");
 const NOTES = path.join(HOME, "notes.json");
 const CLAUDE_PROJECTS = process.env.SCOUT_STUDIO_CLAUDE_PROJECTS || process.env.SCOUT_CANVAS_CLAUDE_PROJECTS || path.join(os.homedir(), ".claude", "projects");
 const POINTERS = path.join(HOME, "pointers.json");
+const PRESENTS = path.join(HOME, "presents.json");
 function findScout() {
   if (process.env.SCOUT_BIN) return process.env.SCOUT_BIN;
   return onPath("scout") || bundledScout();
@@ -4071,7 +4072,7 @@ function transcriptsSince(since) {
 }
 const MAX_LONG_WINDOW_FILES = 80;
 const loads = /* @__PURE__ */ new Map();
-function load$2(hours) {
+function load$3(hours) {
   const curUrl = runtimeUrl();
   const was = loads.get(hours);
   if (was && was.url === curUrl && (!was.done || was.files.length > 0 && Date.now() - was.endedAt < 1e4)) return was;
@@ -4341,7 +4342,7 @@ function buildObservedProjects(inventory, since, bySession, disc, open) {
 }
 async function canvas(hours = 4) {
   const since = Date.now() - hours * 36e5;
-  const l = load$2(hours);
+  const l = load$3(hours);
   const [disc, obs] = await Promise.all([discover(), observedSurfaces(hours * 36e5)]);
   const open = openSessions();
   const bySession = /* @__PURE__ */ new Map();
@@ -4763,14 +4764,14 @@ const changed$1 = () => {
   } catch {
   }
 };
-function load$1() {
+function load$2() {
   try {
     return JSON.parse(fs.readFileSync(NOTES, "utf8"));
   } catch {
     return [];
   }
 }
-function save$1(list) {
+function save$2(list) {
   fs.mkdirSync(HOME, { recursive: true });
   const tmp = `${NOTES}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(list, null, 1));
@@ -4778,11 +4779,11 @@ function save$1(list) {
   changed$1();
 }
 function update(id, fn) {
-  const list = load$1();
+  const list = load$2();
   const n = list.find((x2) => x2.id === id);
   if (!n) return null;
   fn(n);
-  save$1(list);
+  save$2(list);
   return n;
 }
 function step(n, ev) {
@@ -4809,6 +4810,16 @@ function scout(args, timeout = 6e4) {
 function message(n) {
   const where = `${Math.round(n.x * 100)}% across, ${Math.round(n.y * 100)}% down`;
   const of = n.screen.url ? ` of ${n.screen.url}` : n.screen.file ? ` (${n.screen.file})` : "";
+  if (n.re?.startsWith("l_")) {
+    return [
+      `A reply from Scout Studio to your live presentation ${n.re}, on a screen you took${of}, at ${where} [scout-studio:${n.id}].`,
+      ...n.reSay ? ["", `Your beat said: ${n.reSay}`] : [],
+      "",
+      `They answered: ${n.text}`,
+      "",
+      `The screen is ${path.join(IMG, `${n.screen.hash}.${n.screen.ext}`)}. Answer here as usual, and keep presenting with beat.`
+    ].join("\n");
+  }
   if (n.re) {
     return [
       `A reply from Scout Studio to what you pointed at on a screen you took${of}, at ${where} [scout-studio:${n.id}] (pointer ${n.re}).`,
@@ -4829,7 +4840,7 @@ function message(n) {
 }
 const carrying = /* @__PURE__ */ new Set();
 async function deliver(id) {
-  const n = load$1().find((x2) => x2.id === id);
+  const n = load$2().find((x2) => x2.id === id);
   if (!n || carrying.has(id)) return;
   const last = n.trail.at(-1)?.what;
   if (["sent", "handed", "available"].includes(last) || n.kept || n.readAt) return;
@@ -4860,7 +4871,7 @@ async function deliver(id) {
   }
 }
 async function handOff(id) {
-  const n = load$1().find((x2) => x2.id === id);
+  const n = load$2().find((x2) => x2.id === id);
   if (!n || portable(n.session) || n.harness && n.harness !== "claude") return null;
   const { json, err } = await scout(["ask", "--project", n.cwd, "--harness", "claude", "--label", "scout-studio", message(n)], 12e4);
   const ok = json && json.ok !== false && json.receipt?.ok !== false;
@@ -4870,14 +4881,14 @@ async function handOff(id) {
   });
 }
 async function notes() {
-  return Promise.all(load$1().map(async (n) => {
+  return Promise.all(load$2().map(async (n) => {
     const s = n.trail.some((t) => t.what === "sent") ? await stateOf(n.session) : null;
     return { ...n, arrivedAt: n.readAt || s?.arrived[n.id] || null, answers: [...s?.answers[n.id] || [], ...n.directAnswers || []].sort((a, b2) => a.at - b2.at) };
   }));
 }
 function feedback(session, note, reply) {
   if (!session || typeof session !== "string") throw Error("Choose a session.");
-  const list = load$1();
+  const list = load$2();
   const mine = list.filter((n) => n.session === session);
   if (note !== void 0 || reply !== void 0) {
     const n = mine.find((n2) => n2.id === note);
@@ -4888,7 +4899,7 @@ function feedback(session, note, reply) {
   }
   const unread = mine.filter((n) => !n.readAt);
   for (const n of unread) n.readAt = Date.now();
-  if (unread.length || note) save$1(list);
+  if (unread.length || note) save$2(list);
   return mine.map((n) => ({
     id: n.id,
     text: n.text,
@@ -4901,7 +4912,7 @@ function feedback(session, note, reply) {
     replies: n.directAnswers || []
   }));
 }
-function addNote({ session, harness, project, cwd, screen, x: x2, y: y2, text, re: re2, reSay }) {
+function addNote({ session, harness, project, cwd, screen, x: x2, y: y2, text, re: re2, reSay, reBeat }) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,160}$/.test(session || "") || !screen?.hash || typeof text !== "string" || !text.trim()) return null;
   const n = {
     id: `n_${crypto.randomBytes(5).toString("hex")}`,
@@ -4916,10 +4927,16 @@ function addNote({ session, harness, project, cwd, screen, x: x2, y: y2, text, r
     at: Date.now(),
     trail: [],
     // a reply to a pointer the session made: the session hears what it is an answer to
-    ...typeof re2 === "string" && /^p_[a-z0-9]+$/.test(re2) ? { re: re2, reSay: String(reSay || "").slice(0, 2e3) } : {}
+    ...typeof re2 === "string" && /^p_[a-z0-9]+$/.test(re2) ? { re: re2, reSay: String(reSay || "").slice(0, 2e3) } : {},
+    // a reply to a beat of a live presentation the session is giving
+    ...typeof re2 === "string" && /^l_[a-z0-9]+$/.test(re2) ? {
+      re: re2,
+      reSay: String(reSay || "").slice(0, 2e3),
+      ...typeof reBeat === "string" && /^b_[a-z0-9]+$/.test(reBeat) ? { reBeat } : {}
+    } : {}
   };
   materialize(n.screen.hash, n.screen.ext);
-  save$1([...load$1(), n]);
+  save$2([...load$2(), n]);
   deliver(n.id);
   return n;
 }
@@ -4935,13 +4952,13 @@ function keep(id, kept = true) {
   });
 }
 function remove(id) {
-  save$1(load$1().filter((x2) => x2.id !== id));
+  save$2(load$2().filter((x2) => x2.id !== id));
 }
 let timer$1 = null;
 function startSweep() {
   if (timer$1) return;
   timer$1 = setInterval(() => {
-    for (const n of load$1()) {
+    for (const n of load$2()) {
       const last = n.trail.at(-1)?.what;
       if (!n.kept && !n.readAt && last !== "available" && last !== "sent" && last !== "handed" && !(last === "failed" && n.tries >= 6)) deliver(n.id);
     }
@@ -4992,14 +5009,14 @@ function pickScreen(screens, which = "latest") {
   const abs = path.resolve(which);
   return screens.find((x2) => x2.file === abs) || screens.find((x2) => x2.file && path.basename(x2.file) === path.basename(which)) || null;
 }
-function load() {
+function load$1() {
   try {
     return JSON.parse(fs.readFileSync(POINTERS, "utf8"));
   } catch {
     return [];
   }
 }
-function save(list) {
+function save$1(list) {
   fs.mkdirSync(HOME, { recursive: true });
   const tmp = `${POINTERS}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(list, null, 1));
@@ -5054,28 +5071,28 @@ async function addPointer({ session, screen = "latest", at, say }) {
     at: Date.now(),
     seenAt: null
   };
-  save([...load(), p]);
+  save$1([...load$1(), p]);
   return p;
 }
 async function pointer(id) {
-  const p = load().find((x2) => x2.id === id);
+  const p = load$1().find((x2) => x2.id === id);
   if (!p) return null;
   const replies = (await notes()).filter((n) => n.re === id).map((n) => ({ at: n.at, text: n.text, note: n.id }));
   return { ...p, replies };
 }
 async function pointersOf(session) {
   const all = await notes();
-  return load().filter((p) => p.session === session).sort((a, b2) => b2.at - a.at).map((p) => ({
+  return load$1().filter((p) => p.session === session).sort((a, b2) => b2.at - a.at).map((p) => ({
     ...p,
     replies: all.filter((n) => n.re === p.id).map((n) => ({ at: n.at, text: n.text, note: n.id }))
   }));
 }
 function markSeen(id) {
-  const list = load();
+  const list = load$1();
   const p = list.find((x2) => x2.id === id);
   if (p && !p.seenAt) {
     p.seenAt = Date.now();
-    save(list);
+    save$1(list);
   }
   return p || null;
 }
@@ -5085,7 +5102,7 @@ const TICK = 1e4;
 const subs = /* @__PURE__ */ new Map();
 const sent = /* @__PURE__ */ new Map();
 const changed = /* @__PURE__ */ new Set();
-let timer = null, busy = false, watchers = [], ticker = null, offShows = null;
+let timer = null, busy = false, watchers$1 = [], ticker = null, offShows = null;
 const frame = (d) => `event: canvas
 data: ${JSON.stringify(d)}
 
@@ -5146,7 +5163,7 @@ function start() {
         else if (!/\.(json|html?|md|png|jpe?g|webp|gif)$/i.test(s)) return;
         soon(WRITE_GAP);
       });
-      watchers.push(w2);
+      watchers$1.push(w2);
     } catch {
     }
   }
@@ -5154,18 +5171,149 @@ function start() {
   ticker = setInterval(() => soon(0), TICK);
 }
 function stop() {
-  for (const w2 of watchers) {
+  for (const w2 of watchers$1) {
     try {
       w2.close();
     } catch {
     }
   }
-  watchers = [];
+  watchers$1 = [];
   offShows?.();
   offShows = null;
   clearInterval(ticker);
   ticker = null;
   sent.clear();
+}
+function load() {
+  try {
+    return JSON.parse(fs.readFileSync(PRESENTS, "utf8"));
+  } catch {
+    return [];
+  }
+}
+function save(list) {
+  fs.mkdirSync(HOME, { recursive: true });
+  const tmp = `${PRESENTS}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 1));
+  fs.renameSync(tmp, PRESENTS);
+}
+const watchers = /* @__PURE__ */ new Map();
+function push(p) {
+  const set = watchers.get(p.id);
+  if (!set?.size) return;
+  const msg = `event: present
+data: ${JSON.stringify(p)}
+
+`;
+  for (const res of set) res.write(msg);
+}
+const words = (s, n = 2e3) => typeof s === "string" ? s.trim().slice(0, n) : "";
+function startPresent({ session, title }) {
+  if (!session) throw new Error("a presentation needs the session it comes from");
+  const s = findSession({ session });
+  if (!s) throw new Error("Invalid session.");
+  const p = {
+    id: `l_${crypto.randomBytes(5).toString("hex")}`,
+    session: s.id,
+    cwd: s.file && stateOf$1(s.file)?.cwd || "",
+    title: words(title, 200) || "Live",
+    at: Date.now(),
+    endedAt: null,
+    result: "",
+    beats: []
+  };
+  const list = load();
+  for (const x2 of list) if (x2.session === p.session && !x2.endedAt) x2.endedAt = p.at;
+  save([...list, p]);
+  return p;
+}
+async function placed(s, screen, at) {
+  if (!screen && !at) return null;
+  const screens = await screensFor(s);
+  if (!screens.length) throw new Error("this session has no screens yet; take a screenshot first, or leave out screen and at");
+  const sc = pickScreen(screens, screen || "latest");
+  if (!sc) throw new Error(`no screen "${screen}" in this session; list them with the screens tool`);
+  if (!materialize(sc.hash, sc.ext)) throw new Error("couldn't keep a copy of that screen");
+  return {
+    screen: { hash: sc.hash, ext: sc.ext, w: sc.w, h: sc.h, at: sc.at, url: sc.url || null, file: sc.file || null, tool: sc.tool },
+    box: at ? boxOf(at, sc) : null
+  };
+}
+function owned(id, session) {
+  const list = load();
+  const sid = session ? findSession({ session })?.id || session : null;
+  const p = id === "current" ? list.filter((x2) => x2.session === sid && !x2.endedAt).reverse().sort((a, b2) => b2.at - a.at)[0] : list.find((x2) => x2.id === id);
+  if (!p) throw new Error(id === "current" ? "this session has no presentation going; start one with present_start" : `no presentation ${id}`);
+  if (session && p.session !== session && findSession({ session })?.id !== p.session) {
+    throw new Error("that presentation belongs to another session");
+  }
+  return { list, p };
+}
+async function addBeat(id, { session, say, screen, at }) {
+  const text = words(say);
+  if (!text) throw new Error("a beat needs words: say what is happening");
+  if (id === "current" && !session) throw new Error("say which session is presenting");
+  const { p: found } = owned(id, session);
+  id = found.id;
+  if (found.endedAt) throw new Error("that presentation has ended; start a new one");
+  const where = await placed(findSession({ session: found.session }), screen, at);
+  const { list, p } = owned(id, session);
+  const beat = { id: `b_${crypto.randomBytes(4).toString("hex")}`, at: Date.now(), say: text, ...where || {} };
+  p.beats = [...p.beats, beat].slice(-400);
+  save(list);
+  push(await withReplies(p));
+  return { present: p, beat };
+}
+async function endPresent(id, { session, result }) {
+  if (id === "current" && !session) throw new Error("say which session is presenting");
+  const { list, p } = owned(id, session);
+  if (!p.endedAt) {
+    p.endedAt = Date.now();
+    p.result = words(result);
+    save(list);
+  }
+  push(await withReplies(p));
+  return p;
+}
+async function withReplies(p) {
+  const replies = (await notes()).filter((n) => n.re === p.id).map((n) => ({ at: n.at, text: n.text, note: n.id, beat: n.reBeat || null, answers: n.answers || [] }));
+  return { ...p, replies };
+}
+async function present(id) {
+  const p = load().find((x2) => x2.id === id);
+  return p ? withReplies(p) : null;
+}
+async function presentsOf(session) {
+  const s = session ? findSession({ session }) : null;
+  const sid = s?.id || session;
+  return Promise.all(load().filter((p) => p.session === sid).reverse().sort((a, b2) => b2.at - a.at).map(withReplies));
+}
+async function follow(req, res, id) {
+  const p = await present(id);
+  if (!p) {
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "no such presentation" }));
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+  res.write("retry: 2000\n\n");
+  if (!watchers.has(id)) watchers.set(id, /* @__PURE__ */ new Set());
+  watchers.get(id).add(res);
+  const keepalive = setInterval(() => res.write(": keepalive\n\n"), 2e4);
+  req.on("close", () => {
+    clearInterval(keepalive);
+    const set = watchers.get(id);
+    set?.delete(res);
+    if (!set?.size) watchers.delete(id);
+  });
+  res.write(`event: present
+data: ${JSON.stringify(p)}
+
+`);
+}
+async function replied(id) {
+  const p = await present(id);
+  if (p) push(p);
 }
 const LOCAL$1 = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 const LOOPBACK_IP$1 = /^(?:127\.\d+\.\d+\.\d+|::1|\[::1\]|::ffff:127\.\d+\.\d+\.\d+)$/i;
@@ -5365,6 +5513,8 @@ async function handle(req, res) {
     if (p === "/api/notes" && req.method === "GET") return send(res, 200, { notes: await notes() }), true;
     if (p === "/api/notes" && req.method === "POST") {
       const n = addNote(await body(req));
+      if (n?.re?.startsWith("l_")) replied(n.re).catch(() => {
+      });
       return send(res, n ? 200 : 400, n ? { note: n } : { error: "a note needs a session, a screen and some words" }), true;
     }
     if (p === "/api/feedback" && req.method === "POST") {
@@ -5400,6 +5550,31 @@ async function handle(req, res) {
       return send(res, ptr ? 200 : 404, ptr ? { pointer: ptr } : { error: "no such pointer" }), true;
     }
     if (pm && req.method === "POST" && pm[2]) return send(res, 200, { pointer: markSeen(pm[1]) }), true;
+    if (p === "/api/presents" && req.method === "GET") return send(res, 200, { presents: await presentsOf(sid) }), true;
+    if (p === "/api/presents" && req.method === "POST") {
+      try {
+        const pr = startPresent(await body(req));
+        return send(res, 200, { present: pr, url: `http://${req.headers.host}/live/${pr.id}` }), true;
+      } catch (e) {
+        return send(res, 400, { error: String(e.message || e) }), true;
+      }
+    }
+    const lm = p.match(/^\/api\/presents\/(l_[a-z0-9]+|current)(?:\/(beats|end|events))?$/);
+    if (lm && lm[1] === "current" && req.method === "GET") return send(res, 400, { error: "open a presentation by its id" }), true;
+    if (lm && req.method === "GET" && lm[2] === "events") return await follow(req, res, lm[1]), true;
+    if (lm && req.method === "GET" && !lm[2]) {
+      const pr = await present(lm[1]);
+      return send(res, pr ? 200 : 404, pr ? { present: pr } : { error: "no such presentation" }), true;
+    }
+    if (lm && req.method === "POST" && (lm[2] === "beats" || lm[2] === "end")) {
+      try {
+        const b2 = await body(req);
+        const out = lm[2] === "beats" ? await addBeat(lm[1], b2) : { present: await endPresent(lm[1], b2) };
+        return send(res, 200, { ...out, url: `http://${req.headers.host}/live/${out.present.id}` }), true;
+      } catch (e) {
+        return send(res, 400, { error: String(e.message || e) }), true;
+      }
+    }
     send(res, 404, { error: "not found" });
   } catch (e) {
     send(res, 500, { error: String(e?.message || e) });

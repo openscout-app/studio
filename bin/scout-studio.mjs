@@ -27,7 +27,11 @@ const HELP = `Usage:
   scout-studio feedback --session <id> [--note <id> --reply <text>]
       Read pinned notes or answer a note on this canvas.
   scout-studio link [--screen <id|latest>] (--at <x,y> | --box <x,y,w,h>) [--fraction] --say <text> [--session <id>] [--open]
-      Print a link to a spot on the screen.`;
+      Print a link to a spot on the screen.
+  scout-studio present start [--title <text>] [--session <id>] [--open]
+  scout-studio present beat --say <text> [--screen <id|latest>] [--at <x,y> | --box <x,y,w,h>] [--fraction] [--present <id>]
+  scout-studio present end [--result <text>] [--present <id>]
+      Present the work you drive, live: print a link, then add one beat per step.`;
 if (args.includes("--help") || args.includes("-h")) { console.log(HELP); process.exit(0); }
 const fail = (m) => { console.error(`scout-studio: ${m}`); process.exit(1); };
 
@@ -150,6 +154,38 @@ if (args[0] === "mcp") {
     });
     console.log(url);
     if (args.includes("--open")) execFile("open", [url], () => {});
+  } catch (e) { fail(e.message); }
+} else if (args[0] === "present") {
+  const { ensure, call } = await import("../server/local.mjs");
+  let session;
+  try { session = callerSession(opt("--session"), process.env, opt("--host")); } catch (e) { fail(e.message); }
+  if (!session) fail("Pass this conversation’s session ID or the handle returned by share.");
+  const nums = (s, n) => {
+    const v = String(s || "").split(",").map((x) => Number(x.trim()));
+    if (v.length !== n || v.some((x) => !Number.isFinite(x))) fail(`expected ${n} numbers separated by commas, not "${s}"`);
+    return v;
+  };
+  const which = encodeURIComponent(opt("--present") || "current");
+  try {
+    const base = await ensure();
+    if (args[1] === "start") {
+      const { url } = await call(base, "POST", "/api/presents", { session, title: opt("--title") });
+      console.log(url);
+      if (args.includes("--open")) execFile("open", [url], () => {});
+    } else if (args[1] === "beat") {
+      const say = opt("--say") || fail('say what is happening: --say "…"');
+      const at = opt("--box") ? nums(opt("--box"), 4) : opt("--at") ? [...nums(opt("--at"), 2), 0, 0] : null;
+      const shown = at || opt("--screen");
+      const { url } = await call(base, "POST", `/api/presents/${which}/beats`, {
+        session, say,
+        ...(shown ? { screen: opt("--screen") || "latest" } : {}),
+        ...(at ? { at: { x: at[0], y: at[1], w: at[2], h: at[3], unit: args.includes("--fraction") ? "fraction" : "px" } } : {}),
+      });
+      console.log(url);
+    } else if (args[1] === "end") {
+      const { url } = await call(base, "POST", `/api/presents/${which}/end`, { session, result: opt("--result") });
+      console.log(url);
+    } else fail("present start, beat or end. Run `scout-studio --help`.");
   } catch (e) { fail(e.message); }
 } else {
   if (args[0] && !args[0].startsWith("-") && args[0] !== "restart") {
