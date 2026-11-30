@@ -34,10 +34,12 @@ From a clone:
 ```sh
 git clone https://github.com/openscout-app/studio.git
 cd studio
-npm install
-npm run build
-npm start          # or `npm run dev` for hot reload
+bun install
+bun run build
+bun run start      # or `bun run dev` for hot reload
 ```
+
+Building needs Bun 1.4.4 or newer. The built server runs on Node.
 
 Studio uses:
 
@@ -150,8 +152,7 @@ Scout's shared app frame, typography, and navigation. It has React bindings and
 an asset generator for standalone pages that serve plain HTML.
 
 ```sh
-npm test           # pairing, image sizes, prompt cleanup
-npx tsc --noEmit
+bun run test       # pairing, image sizes, prompt cleanup
 ```
 
 ## License
