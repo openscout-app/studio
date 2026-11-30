@@ -26,8 +26,8 @@
     "node": ">=20.11"
   },
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "bun --bun vite",
+    "build": "bun --bun vite build",
     "start": "node bin/scout-studio.mjs",
     "test": "node --test server/*.test.mjs"
   },
@@ -39,7 +39,7 @@
     "@vitejs/plugin-react-swc": "^4.3.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
-    "scout-app": "github:openscout-app/scout-app#feba9e6",
+    "scout-app": "github:openscout-app/scout-app#9f7676b",
     "vite": "^7.0.0"
   }
 }
