@@ -9,7 +9,9 @@ import { CODEX_SESSIONS } from "./codex.mjs";
 import { buildInfo } from "./local.mjs";
 import { materialize } from "./transcripts.mjs";
 import { canvas } from "./sessions.mjs";
-import { addNote, feedback, handOff, keep, notes, remove, retry, startSweep } from "./notes.mjs";
+import { addNote, addStudyNote, feedback, handOff, keep, notes, remove, retry, sessionNotes, startSweep, studyNotes } from "./notes.mjs";
+import { claimStudy, ownerOf, studyKey, studyRecord } from "./studies.mjs";
+import { sessionEvents } from "./session-events.mjs";
 import { addPointer, markSeen, pointer, pointersOf, screensOf } from "./pointers.mjs";
 import {
   materializeRuntimeScreen,
@@ -37,7 +39,35 @@ function truthyHeader(v) {
   return Boolean(s && s !== "0" && s !== "false" && s !== "no");
 }
 
-function local(req) {
+/**
+ * A page served from this machine's loopback, on any port: Scout's design Studio (127.0.0.1:43144)
+ * posting comments on a study. Only http, only a loopback host, nothing else.
+ */
+export function loopbackOrigin(origin) {
+  if (!origin) return null;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== "http:" || u.username || u.password || u.pathname !== "/") return null;
+    return /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u.hostname) ? u.origin : null;
+  } catch { return null; }
+}
+
+/** Routes a loopback page on another port may call: study comments in and their trail out. */
+const STUDY_ROUTES = /^\/api\/studies\/notes$/;
+
+function corsFor(req, res, p) {
+  const origin = loopbackOrigin(headerString(req.headers?.origin).trim());
+  if (!origin || !STUDY_ROUTES.test(p)) return null;
+  res.setHeader("access-control-allow-origin", origin);
+  res.setHeader("vary", "Origin");
+  res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+  res.setHeader("access-control-allow-headers", "content-type");
+  res.setHeader("access-control-max-age", "600");
+  if (truthyHeader(req.headers["access-control-request-private-network"])) res.setHeader("access-control-allow-private-network", "true");
+  return origin;
+}
+
+function local(req, { loopbackPage = false } = {}) {
   const h = req.headers || {};
   if (!LOCAL.test(headerString(h.host))) return false;
 
@@ -68,12 +98,16 @@ function local(req) {
     return false;
   }
 
+  const origin = headerString(h.origin).trim();
+  // a loopback page on another port, on a route that allows it (localhost and 127.0.0.1 are
+  // different sites to a browser, so Sec-Fetch-Site can say cross-site here)
+  if (loopbackPage && loopbackOrigin(origin)) return true;
+
   const method = String(req.method || "GET").toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
     if (headerString(h["sec-fetch-site"]).trim().toLowerCase() === "cross-site") return false;
   }
 
-  const origin = headerString(h.origin).trim();
   if (!origin) return true;
   try { return new URL(origin).host.toLowerCase() === headerString(h.host).toLowerCase(); } catch { return false; }
 }
@@ -130,7 +164,14 @@ export async function handle(req, res) {
   const url = new URL(req.url, "http://local");
   const p = url.pathname;
   if (!p.startsWith("/api/") && !p.startsWith("/img/")) return false;
-  if (!local(req)) { send(res, 403, { error: "local only" }); return true; }
+  const cors = corsFor(req, res, p);
+  if (!local(req, { loopbackPage: !!cors })) { send(res, 403, { error: "local only" }); return true; }
+  if (req.method === "OPTIONS") {
+    if (!cors) { send(res, 403, { error: "local only" }); return true; }
+    res.writeHead(204, { "cache-control": "no-store" });
+    res.end();
+    return true;
+  }
   startSweep();
 
   const img = p.match(/^\/img\/(?:([tm])\/)?([0-9a-f]{16})\.(png|jpg|webp|gif)$/);
@@ -220,6 +261,44 @@ export async function handle(req, res) {
     if (p === "/api/notes" && req.method === "POST") {
       const n = addNote(await body(req));
       return send(res, n ? 200 : 400, n ? { note: n } : { error: "a note needs a session, a screen and some words" }), true;
+    }
+    // studies: a session claims the study it built; Studio's comments on it go to that session
+    if (p === "/api/studies" && req.method === "POST") {
+      if (req.headers.origin) return send(res, 403, { error: "tools only" }), true;
+      try { return send(res, 200, claimStudy(await body(req))), true; }
+      catch (e) { return send(res, 400, { error: e.message }), true; }
+    }
+    if (p === "/api/studies/owner" && req.method === "GET") {
+      const key = studyKey(url.searchParams.get("study") || "");
+      if (!key) return send(res, 400, { error: "Give the study's name or its Studio URL." }), true;
+      const o = ownerOf(key);
+      return send(res, 200, { study: key, owner: o, history: studyRecord(key)?.owners || [] }), true;
+    }
+    if (p === "/api/studies/notes" && req.method === "POST") {
+      const r = addStudyNote(await body(req));
+      if (r.error) return send(res, r.code === "no_owner" ? 404 : 400, r), true;
+      const o = r.owner;
+      return send(res, 200, {
+        note: (await studyNotes(r.note.study.key, [r.note.id]))[0],
+        owner: { label: o.label, session: o.session, harness: o.harness, source: o.source, viaSubagent: !!o.viaSubagent, link: o.link },
+      }), true;
+    }
+    if (p === "/api/studies/notes" && req.method === "GET") {
+      const key = studyKey(url.searchParams.get("study") || "");
+      if (!key) return send(res, 400, { error: "Give the study's name or its Studio URL." }), true;
+      const ids = (url.searchParams.get("ids") || "").split(",").filter((x) => /^n_[a-z0-9]+$/.test(x));
+      return send(res, 200, { notes: await studyNotes(key, ids.length ? ids : null) }), true;
+    }
+    // a Studio MCP process listening for its own session's notes
+    if (p === "/api/session-events" && req.method === "GET") {
+      const sid = url.searchParams.get("session") || "";
+      if (req.headers.origin || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,160}$/.test(sid)) return send(res, 403, { error: "tools only" }), true;
+      return sessionEvents(req, res, sid, url.searchParams.get("host") || ""), true;
+    }
+    if (p === "/api/session-notes" && req.method === "GET") {
+      const sid = url.searchParams.get("session") || "";
+      if (req.headers.origin) return send(res, 403, { error: "tools only" }), true;
+      return send(res, 200, { notes: sessionNotes(sid) }), true;
     }
     if (p === "/api/feedback" && req.method === "POST") {
       const { session, note, reply } = await body(req);

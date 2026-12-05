@@ -1131,8 +1131,8 @@ function deriveSurfaceSubject(input = {}) {
       const parsed = new URL(input.url);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
         const normalizedPath = parsed.pathname.replace(/\/+$/, "") || "/";
-        const label = `${parsed.host}${normalizedPath}`;
-        return { key: `page:${label}`, kind: "page", label };
+        const label2 = `${parsed.host}${normalizedPath}`;
+        return { key: `page:${label2}`, kind: "page", label: label2 };
       }
     } catch {
     }
@@ -3843,6 +3843,18 @@ function onEntry(s, e) {
     }
   }
 }
+function arrivedOutsidePrompt(s, e, raw) {
+  const content = e.message?.content;
+  if (Array.isArray(content) && content.some((b2) => b2?.type === "tool_result")) return;
+  const fresh2 = [...new Set([...raw.matchAll(MARK)].map((x2) => x2[1]))].filter((id) => !(id in s.arrived));
+  if (!fresh2.length) return;
+  const at = Date.parse(e.timestamp || "") || Date.now();
+  for (const id of fresh2) {
+    s.arrived[id] = at;
+    s.answers[id] = [];
+  }
+  s.mark = fresh2;
+}
 const tick = () => new Promise((r) => setImmediate(r));
 const reading = /* @__PURE__ */ new Map();
 function readTranscript(file, owner, meta) {
@@ -3890,6 +3902,9 @@ async function read(file, owner, meta = {}) {
           else if (s.harness === "kimi" || String(e.type || "").startsWith("turn.") || e.type === "context.append_loop_event") e = kimiEntry(e);
           else if (e.payload && !e.message) e = codexEntry(e);
           if (e) onEntry(s, e);
+          if (e && e.type !== "assistant" && data.indexOf("[scout-studio:n_", pos) >= 0 && data.indexOf("[scout-studio:n_", pos) < nl) {
+            arrivedOutsidePrompt(s, e, data.toString("utf8", pos, nl));
+          }
         }
         s.carry = Buffer.from(data.subarray(pos));
         s.line = null;
@@ -4071,7 +4086,7 @@ function transcriptsSince(since) {
 }
 const MAX_LONG_WINDOW_FILES = 80;
 const loads = /* @__PURE__ */ new Map();
-function load$2(hours) {
+function load$3(hours) {
   const curUrl = runtimeUrl();
   const was = loads.get(hours);
   if (was && was.url === curUrl && (!was.done || was.files.length > 0 && Date.now() - was.endedAt < 1e4)) return was;
@@ -4341,7 +4356,7 @@ function buildObservedProjects(inventory, since, bySession, disc, open) {
 }
 async function canvas(hours = 4) {
   const since = Date.now() - hours * 36e5;
-  const l = load$2(hours);
+  const l = load$3(hours);
   const [disc, obs] = await Promise.all([discover(), observedSurfaces(hours * 36e5)]);
   const open = openSessions();
   const bySession = /* @__PURE__ */ new Map();
@@ -4756,6 +4771,190 @@ async function stateOf(sessionId) {
   return null;
 }
 const isOpen = (sessionId) => openSessions().get(sessionId) || null;
+const subs$1 = /* @__PURE__ */ new Map();
+function sessionEvents(req, res, session, host) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+  res.write("retry: 5000\n\n");
+  const sub = { res, host: /^[a-z][a-z0-9-]{0,39}$/.test(host || "") ? host : "" };
+  if (!subs$1.has(session)) subs$1.set(session, /* @__PURE__ */ new Set());
+  subs$1.get(session).add(sub);
+  const keepalive = setInterval(() => res.write(": keepalive\n\n"), 2e4);
+  keepalive.unref?.();
+  req.on("close", () => {
+    clearInterval(keepalive);
+    const set = subs$1.get(session);
+    set?.delete(sub);
+    if (set && !set.size) subs$1.delete(session);
+  });
+}
+function listening(session) {
+  return [...subs$1.get(session) || []].map((s) => s.host);
+}
+const channelLive = (session) => listening(session).includes("claude");
+function publish(session, event, data) {
+  const set = subs$1.get(session);
+  if (!set?.size) return 0;
+  const frame2 = `event: ${event}
+data: ${JSON.stringify(data)}
+
+`;
+  let n = 0;
+  for (const s of set) {
+    try {
+      s.res.write(frame2);
+      n++;
+    } catch {
+    }
+  }
+  return n;
+}
+const STUDIES = path.join(HOME, "studies.json");
+const HISTORY = 20;
+const SHELL = () => (process.env.SCOUT_STUDIO_SHELL_URL || "http://127.0.0.1:43144").replace(/\/+$/, "");
+const KEY = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}$/;
+const SESSION = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,160}$/;
+function load$2() {
+  try {
+    return JSON.parse(fs.readFileSync(STUDIES, "utf8")) || {};
+  } catch {
+    return {};
+  }
+}
+function save$2(all) {
+  fs.mkdirSync(HOME, { recursive: true });
+  const tmp = `${STUDIES}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(all, null, 1));
+  fs.renameSync(tmp, STUDIES);
+}
+function studyKey(input) {
+  if (typeof input !== "string") return null;
+  const s = input.trim();
+  if (!s) return null;
+  let p = s;
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      p = new URL(s).pathname;
+    } catch {
+      return null;
+    }
+  }
+  const m2 = p.match(/(?:^|\/)(?:app\/)?studies\/([^/?#]+)/) || p.match(/(?:^|\/)design\/studio\/views\/([^/?#.]+)/);
+  const key2 = m2 ? decodeURIComponent(m2[1]) : !p.includes("/") ? p : null;
+  return key2 && KEY.test(key2) && key2 !== "[slug]" ? key2 : null;
+}
+function studyLink(key2, url) {
+  if (typeof url === "string") {
+    try {
+      const u3 = new URL(url);
+      if (/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u3.hostname) && studyKey(u3.pathname) === key2) return u3.toString();
+    } catch {
+    }
+  }
+  return `${SHELL()}/studies/${encodeURIComponent(key2)}`;
+}
+const label = (o) => o.label || [o.harness || "agent", o.cwd ? path.basename(o.cwd) : "", o.session.slice(0, 8)].filter(Boolean).join(" · ");
+function claimStudy({ study, url, say, session, harness, cwd, label: name }) {
+  const key2 = studyKey(study) || studyKey(url);
+  if (!key2) throw Error("Give the study's name, its Studio URL, or a path inside its folder.");
+  if (!SESSION.test(session || "")) throw Error("Pass this conversation's session ID.");
+  const all = load$2();
+  const rec = all[key2] || { key: key2, owners: [] };
+  const owner = {
+    session,
+    harness: /^[a-z][a-z0-9-]{0,39}$/.test(harness || "") ? harness : "agent",
+    cwd: typeof cwd === "string" ? cwd.slice(0, 1e3) : "",
+    label: typeof name === "string" && name.trim() ? name.trim().slice(0, 80) : "",
+    say: typeof say === "string" ? say.trim().slice(0, 2e3) : "",
+    at: Date.now(),
+    source: "explicit"
+  };
+  owner.label ||= label(owner);
+  rec.url = studyLink(key2, url);
+  rec.owners = [owner, ...rec.owners.filter((o) => o.session !== session)].slice(0, HISTORY);
+  all[key2] = rec;
+  save$2(all);
+  return { key: key2, link: rec.url, owner, history: rec.owners.slice(1) };
+}
+const studyRecord = (key2) => load$2()[key2] || null;
+const INFER_DAYS = 14;
+const INFER_FILES = 400;
+const INFER_TTL = 6e4;
+const INFER_BYTES = 768e6;
+const inferred = /* @__PURE__ */ new Map();
+function touches(text, key2) {
+  const k2 = key2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re2 = new RegExp(`(?:^|[^A-Za-z0-9_-])(?:design/studio/)?(?:app/)?(?:studies/${k2}/|views/${k2}(?:[./]))`);
+  let last = null;
+  let from = 0;
+  for (; ; ) {
+    const i = text.indexOf(key2, from);
+    if (i < 0) break;
+    const start2 = text.lastIndexOf("\n", i) + 1;
+    let end = text.indexOf("\n", i);
+    if (end < 0) end = text.length;
+    from = end + 1;
+    const line = text.slice(start2, end);
+    if (!re2.test(line)) continue;
+    const call = /"type":"tool_use"/.test(line) || /"type":"(?:function_call|custom_tool_call|local_shell_call)"/.test(line);
+    if (!call) continue;
+    const writes = /"name":"(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|write_file|edit_file|create_file|str_replace_based_edit_tool)"/.test(line) || /apply_patch|\*\*\* (?:Add|Update) File/.test(line) || /"(?:Bash|shell|exec_command|local_shell)"/.test(line) && /\b(?:git (?:add|commit|push|mv)|mkdir|cp |mv |cat >|tee |touch )/.test(line);
+    if (!writes) continue;
+    let at = 0, cwd = "";
+    try {
+      const e = JSON.parse(line);
+      at = Date.parse(e.timestamp || "") || 0;
+      cwd = e.cwd || "";
+    } catch {
+    }
+    if (!last || at >= last.at) last = { at, cwd };
+  }
+  return last;
+}
+function inferOwner(key2, { now = Date.now() } = {}) {
+  const hit = inferred.get(key2);
+  if (hit && now - hit.at < INFER_TTL) return hit.result;
+  const files = transcriptsSince(now - INFER_DAYS * 864e5).filter((f) => f.harness === "claude" || f.harness === "codex").sort((a, b2) => b2.mtime - a.mtime).slice(0, INFER_FILES);
+  let best = null;
+  let budget = INFER_BYTES;
+  for (const f of files) {
+    if (best && f.mtime < best.at) break;
+    if ((budget -= f.size) < 0) break;
+    let text;
+    try {
+      if (f.size > 256e6) continue;
+      text = fs.readFileSync(f.file, "utf8");
+    } catch {
+      continue;
+    }
+    if (!text.includes(key2)) continue;
+    const t = touches(text, key2);
+    if (!t) continue;
+    const meta = classifyTranscriptFile(f.file) || { session: f.session, harness: f.harness, subagent: !!f.subagent };
+    const at = t.at || f.mtime;
+    if (best && at <= best.at) continue;
+    let cwd = t.cwd;
+    if (!cwd && f.harness === "codex") cwd = text.match(/"cwd":"([^"]+)"/)?.[1] || "";
+    best = {
+      session: meta.session,
+      harness: meta.harness,
+      cwd,
+      at,
+      source: "inferred",
+      viaSubagent: !!meta.subagent,
+      evidence: path.basename(f.file)
+    };
+  }
+  if (best) best.label = label(best);
+  inferred.set(key2, { at: now, result: best });
+  return best;
+}
+function ownerOf(key2, opts = {}) {
+  const rec = studyRecord(key2);
+  if (rec?.owners?.length) return { ...rec.owners[0], link: rec.url };
+  const o = opts.infer === false ? null : inferOwner(key2, opts);
+  return o ? { ...o, link: studyLink(key2) } : null;
+}
+const PUSH_GRACE = Number(process.env.SCOUT_STUDIO_PUSH_GRACE_MS) || 45e3;
 let listeners = /* @__PURE__ */ new Set();
 const changed$1 = () => {
   for (const fn of listeners) try {
@@ -4807,6 +5006,7 @@ function scout(args, timeout = 6e4) {
   });
 }
 function message(n) {
+  if (n.kind === "study") return studyMessage(n);
   const where = `${Math.round(n.x * 100)}% across, ${Math.round(n.y * 100)}% down`;
   const of = n.screen.url ? ` of ${n.screen.url}` : n.screen.file ? ` (${n.screen.file})` : "";
   if (n.re) {
@@ -4827,12 +5027,50 @@ function message(n) {
     `The screen is ${path.join(IMG, `${n.screen.hash}.${n.screen.ext}`)}. Answer here as usual; the canvas shows your reply beside the note.`
   ].join("\n");
 }
+function studyMessage(n) {
+  const st = n.study;
+  const where = n.point ? `${Math.round(n.point.x * 100)}% across, ${Math.round(n.point.y * 100)}% down` : "";
+  return [
+    `A comment from Scout Studio on the study "${st.key}" you built [scout-studio:${n.id}]:`,
+    "",
+    n.text,
+    "",
+    ...st.url ? [`Page: ${st.url}`] : [],
+    ...st.element ? [`Element: ${st.element}`] : [],
+    ...st.quote ? [`Text there: "${st.quote}"`] : [],
+    ...where ? [`Point: ${where}`] : [],
+    "",
+    `Reply with the scout-studio feedback tool (note ${n.id}) so the answer shows beside the comment in Studio. An answer written here also reaches it.`
+  ].join("\n");
+}
+function push(n) {
+  const got = publish(n.session, "note", { id: n.id, kind: n.kind || "screen", study: n.study?.key || null, text: message(n) });
+  return got > 0 && channelLive(n.session);
+}
 const carrying = /* @__PURE__ */ new Set();
 async function deliver(id) {
   const n = load$1().find((x2) => x2.id === id);
   if (!n || carrying.has(id)) return;
   const last = n.trail.at(-1)?.what;
   if (["sent", "handed", "available"].includes(last) || n.kept || n.readAt) return;
+  if (last === "pushed") {
+    const s = await stateOf(n.session).catch(() => null);
+    if (s?.arrived?.[n.id]) {
+      update(id, (x2) => {
+        step(x2, { what: "sent", how: "channel" });
+        x2.sentAt = Date.now();
+      });
+      return;
+    }
+    if (Date.now() - n.trail.at(-1).at < PUSH_GRACE) return;
+  } else if (!n.published) {
+    const live = push(n);
+    update(id, (x2) => {
+      x2.published = Date.now();
+      if (live) step(x2, { what: "pushed", how: "channel" });
+    });
+    if (live) return;
+  }
   if (portable(n.session) || n.harness && n.harness !== "claude" && n.harness !== "codex") {
     update(id, (x2) => step(x2, { what: "available" }));
     return;
@@ -4843,7 +5081,7 @@ async function deliver(id) {
   }
   carrying.add(id);
   try {
-    await materializeRuntimeScreen(n.screen.hash, n.screen.ext);
+    if (n.screen) await materializeRuntimeScreen(n.screen.hash, n.screen.ext);
     const { json, err } = await scout(["session", "send", n.session, message(n), ...n.harness === "codex" ? ["--harness", "codex"] : []]);
     update(id, (x2) => {
       if (json?.ok) {
@@ -4861,7 +5099,7 @@ async function deliver(id) {
 }
 async function handOff(id) {
   const n = load$1().find((x2) => x2.id === id);
-  if (!n || portable(n.session) || n.harness && n.harness !== "claude") return null;
+  if (!n || portable(n.session) || n.harness && n.harness !== "claude" || !n.cwd) return null;
   const { json, err } = await scout(["ask", "--project", n.cwd, "--harness", "claude", "--label", "scout-studio", message(n)], 12e4);
   const ok = json && json.ok !== false && json.receipt?.ok !== false;
   return update(id, (x2) => {
@@ -4870,11 +5108,46 @@ async function handOff(id) {
   });
 }
 async function notes() {
-  return Promise.all(load$1().map(async (n) => {
-    const s = n.trail.some((t) => t.what === "sent") ? await stateOf(n.session) : null;
-    return { ...n, arrivedAt: n.readAt || s?.arrived[n.id] || null, answers: [...s?.answers[n.id] || [], ...n.directAnswers || []].sort((a, b2) => a.at - b2.at) };
+  return Promise.all(load$1().filter((n) => n.kind !== "study").map(withAnswers));
+}
+async function withAnswers(n) {
+  const s = n.trail.some((t) => t.what === "sent" || t.what === "pushed") ? await stateOf(n.session) : null;
+  return { ...n, arrivedAt: n.readAt || s?.arrived[n.id] || null, answers: [...s?.answers[n.id] || [], ...n.directAnswers || []].sort((a, b2) => a.at - b2.at) };
+}
+async function studyNotes(key2, ids = null) {
+  const list = load$1().filter((n) => n.kind === "study" && n.study?.key === key2 && (!ids || ids.includes(n.id)));
+  return Promise.all(list.map(async (n) => {
+    const w2 = await withAnswers(n);
+    return {
+      id: n.id,
+      study: n.study,
+      text: n.text,
+      at: n.at,
+      session: n.session,
+      harness: n.harness,
+      owner: n.owner,
+      trail: n.trail,
+      state: n.trail.at(-1)?.what || "new",
+      readAt: n.readAt || null,
+      arrivedAt: w2.arrivedAt,
+      answers: w2.answers
+    };
   }));
 }
+function sessionNotes(session) {
+  return load$1().filter((n) => n.session === session).map(brief$1);
+}
+const brief$1 = (n) => ({
+  id: n.id,
+  kind: n.kind || "screen",
+  text: n.text,
+  at: n.at,
+  read: !!n.readAt,
+  ...n.study ? { study: n.study, point: n.point } : { screen: n.screen, x: n.x, y: n.y },
+  pointer: n.re,
+  answering: n.reSay,
+  replies: n.directAnswers || []
+});
 function feedback(session, note, reply) {
   if (!session || typeof session !== "string") throw Error("Choose a session.");
   const list = load$1();
@@ -4889,17 +5162,7 @@ function feedback(session, note, reply) {
   const unread = mine.filter((n) => !n.readAt);
   for (const n of unread) n.readAt = Date.now();
   if (unread.length || note) save$1(list);
-  return mine.map((n) => ({
-    id: n.id,
-    text: n.text,
-    screen: n.screen,
-    x: n.x,
-    y: n.y,
-    at: n.at,
-    pointer: n.re,
-    answering: n.reSay,
-    replies: n.directAnswers || []
-  }));
+  return mine.map(brief$1);
 }
 function addNote({ session, harness, project, cwd, screen, x: x2, y: y2, text, re: re2, reSay }) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,160}$/.test(session || "") || !screen?.hash || typeof text !== "string" || !text.trim()) return null;
@@ -4922,6 +5185,39 @@ function addNote({ session, harness, project, cwd, screen, x: x2, y: y2, text, r
   save$1([...load$1(), n]);
   deliver(n.id);
   return n;
+}
+function addStudyNote({ study, url, element, quote, text, point, title }) {
+  const key2 = studyKey(study) || studyKey(url);
+  if (!key2) return { error: "Give the study's name or its Studio URL.", code: "bad_study" };
+  if (typeof text !== "string" || !text.trim()) return { error: "A comment needs some words.", code: "empty" };
+  const owner = ownerOf(key2);
+  if (!owner) return { error: `No session owns the study "${key2}" yet.`, code: "no_owner" };
+  const p = point && Number.isFinite(Number(point.x)) && Number.isFinite(Number(point.y)) ? { x: Math.min(1, Math.max(0, Number(point.x))), y: Math.min(1, Math.max(0, Number(point.y))) } : null;
+  const n = {
+    id: `n_${crypto.randomBytes(5).toString("hex")}`,
+    kind: "study",
+    session: owner.session,
+    harness: owner.harness,
+    project: "",
+    cwd: owner.cwd || "",
+    study: {
+      key: key2,
+      url: typeof url === "string" ? url.slice(0, 2e3) : owner.link || null,
+      title: typeof title === "string" ? title.slice(0, 200) : "",
+      element: typeof element === "string" ? element.slice(0, 1e3) : "",
+      quote: typeof quote === "string" ? quote.slice(0, 300) : ""
+    },
+    point: p,
+    x: p?.x || 0,
+    y: p?.y || 0,
+    owner: { label: owner.label, source: owner.source, viaSubagent: !!owner.viaSubagent },
+    text: text.trim().slice(0, 4e3),
+    at: Date.now(),
+    trail: []
+  };
+  save$1([...load$1(), n]);
+  deliver(n.id);
+  return { note: n, owner };
 }
 function retry(id) {
   update(id, (x2) => {
@@ -5176,7 +5472,29 @@ function truthyHeader(v2) {
   const s = headerString(v2).trim().toLowerCase();
   return Boolean(s && s !== "0" && s !== "false" && s !== "no");
 }
-function local(req) {
+function loopbackOrigin(origin) {
+  if (!origin) return null;
+  try {
+    const u3 = new URL(origin);
+    if (u3.protocol !== "http:" || u3.username || u3.password || u3.pathname !== "/") return null;
+    return /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u3.hostname) ? u3.origin : null;
+  } catch {
+    return null;
+  }
+}
+const STUDY_ROUTES = /^\/api\/studies\/notes$/;
+function corsFor(req, res, p) {
+  const origin = loopbackOrigin(headerString(req.headers?.origin).trim());
+  if (!origin || !STUDY_ROUTES.test(p)) return null;
+  res.setHeader("access-control-allow-origin", origin);
+  res.setHeader("vary", "Origin");
+  res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+  res.setHeader("access-control-allow-headers", "content-type");
+  res.setHeader("access-control-max-age", "600");
+  if (truthyHeader(req.headers["access-control-request-private-network"])) res.setHeader("access-control-allow-private-network", "true");
+  return origin;
+}
+function local(req, { loopbackPage = false } = {}) {
   const h = req.headers || {};
   if (!LOCAL$1.test(headerString(h.host))) return false;
   const remoteAddr = req.socket?.remoteAddress;
@@ -5199,11 +5517,12 @@ function local(req) {
   if (truthyHeader(h["x-openscout-peer"]) || truthyHeader(h["x-openscout-guest"]) || truthyHeader(h["x-openscout-scoped"])) {
     return false;
   }
+  const origin = headerString(h.origin).trim();
+  if (loopbackPage && loopbackOrigin(origin)) return true;
   const method = String(req.method || "GET").toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
     if (headerString(h["sec-fetch-site"]).trim().toLowerCase() === "cross-site") return false;
   }
-  const origin = headerString(h.origin).trim();
   if (!origin) return true;
   try {
     return new URL(origin).host.toLowerCase() === headerString(h.host).toLowerCase();
@@ -5265,8 +5584,18 @@ async function handle(req, res) {
   const url = new URL(req.url, "http://local");
   const p = url.pathname;
   if (!p.startsWith("/api/") && !p.startsWith("/img/")) return false;
-  if (!local(req)) {
+  const cors = corsFor(req, res, p);
+  if (!local(req, { loopbackPage: !!cors })) {
     send(res, 403, { error: "local only" });
+    return true;
+  }
+  if (req.method === "OPTIONS") {
+    if (!cors) {
+      send(res, 403, { error: "local only" });
+      return true;
+    }
+    res.writeHead(204, { "cache-control": "no-store" });
+    res.end();
     return true;
   }
   startSweep();
@@ -5366,6 +5695,45 @@ async function handle(req, res) {
     if (p === "/api/notes" && req.method === "POST") {
       const n = addNote(await body(req));
       return send(res, n ? 200 : 400, n ? { note: n } : { error: "a note needs a session, a screen and some words" }), true;
+    }
+    if (p === "/api/studies" && req.method === "POST") {
+      if (req.headers.origin) return send(res, 403, { error: "tools only" }), true;
+      try {
+        return send(res, 200, claimStudy(await body(req))), true;
+      } catch (e) {
+        return send(res, 400, { error: e.message }), true;
+      }
+    }
+    if (p === "/api/studies/owner" && req.method === "GET") {
+      const key2 = studyKey(url.searchParams.get("study") || "");
+      if (!key2) return send(res, 400, { error: "Give the study's name or its Studio URL." }), true;
+      const o = ownerOf(key2);
+      return send(res, 200, { study: key2, owner: o, history: studyRecord(key2)?.owners || [] }), true;
+    }
+    if (p === "/api/studies/notes" && req.method === "POST") {
+      const r = addStudyNote(await body(req));
+      if (r.error) return send(res, r.code === "no_owner" ? 404 : 400, r), true;
+      const o = r.owner;
+      return send(res, 200, {
+        note: (await studyNotes(r.note.study.key, [r.note.id]))[0],
+        owner: { label: o.label, session: o.session, harness: o.harness, source: o.source, viaSubagent: !!o.viaSubagent, link: o.link }
+      }), true;
+    }
+    if (p === "/api/studies/notes" && req.method === "GET") {
+      const key2 = studyKey(url.searchParams.get("study") || "");
+      if (!key2) return send(res, 400, { error: "Give the study's name or its Studio URL." }), true;
+      const ids = (url.searchParams.get("ids") || "").split(",").filter((x2) => /^n_[a-z0-9]+$/.test(x2));
+      return send(res, 200, { notes: await studyNotes(key2, ids.length ? ids : null) }), true;
+    }
+    if (p === "/api/session-events" && req.method === "GET") {
+      const sid2 = url.searchParams.get("session") || "";
+      if (req.headers.origin || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,160}$/.test(sid2)) return send(res, 403, { error: "tools only" }), true;
+      return sessionEvents(req, res, sid2, url.searchParams.get("host") || ""), true;
+    }
+    if (p === "/api/session-notes" && req.method === "GET") {
+      const sid2 = url.searchParams.get("session") || "";
+      if (req.headers.origin) return send(res, 403, { error: "tools only" }), true;
+      return send(res, 200, { notes: sessionNotes(sid2) }), true;
     }
     if (p === "/api/feedback" && req.method === "POST") {
       const { session, note, reply } = await body(req);
