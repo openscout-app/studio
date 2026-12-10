@@ -1,4 +1,7 @@
-// Use each host's own user-scoped registration. Never replace an existing entry.
+// Use each host's own user-scoped registration. An existing entry is left alone, with one exception:
+// an entry whose command is an absolute path that is gone can never start, so it is replaced. Setup
+// registers the Node that ran it, and that Node can be removed later (another tool's bundled Node,
+// a version manager's old release).
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -15,9 +18,13 @@ const hosts = [
     add: ([command, ...args]) => ["config", "set", "mcp_servers." + name, JSON.stringify({ command, args })] },
   { id: "claude", bin: "claude", inspect: ["mcp", "get", name],
     present: r => r.ok, missing: r => /no MCP server named/i.test(r.error),
+    command: r => /^\s*Command:[ \t]*(\S.*)$/m.exec(r.out || "")?.[1].trim(),
+    remove: ["mcp", "remove", "--scope", "user", name],
     add: run => ["mcp", "add", "--scope", "user", name, "--", ...run] },
   { id: "codex", bin: "codex", inspect: ["mcp", "list", "--json"],
     present: r => JSON.parse(r.out).some(s => s.name === name),
+    command: r => JSON.parse(r.out).find(s => s.name === name)?.transport?.command,
+    remove: ["mcp", "remove", name],
     add: run => ["mcp", "add", name, "--", ...run] },
   { id: "antigravity", bin: "agy", inspect: ["mcp", "list"],
     present: r => /^\s*scout-studio\s/m.test(r.out),
@@ -41,15 +48,28 @@ function hasPlugin(value) {
   return Object.values(value).some(hasPlugin);
 }
 
-export async function registerTools(run, { print = false, exec = execute, log = console.log } = {}) {
+/** True when a registered command is an absolute path with nothing at it. A bare name such as "npx"
+ * is found on PATH when the host starts the server, so it is never called gone. */
+const gone = (command, exists) => typeof command === "string" && path.isAbsolute(command) && !exists(command);
+
+export async function registerTools(run, { print = false, exec = execute, log = console.log, exists = fs.existsSync } = {}) {
   for (const h of hosts) {
     const add = h.add([...run, "--host", h.id]);
     if (print) { log([h.bin, ...add].map(quote).join(" ")); continue; }
     const r = await exec(h.bin, h.inspect);
     if (r.missing) continue;
+    let repaired = false;
     try {
       if (!r.ok && !h.missing?.(r)) { log(`${h.id}: couldn't read MCP settings.`); continue; }
-      if (h.present(r)) { log(`${h.id}: already connected.`); continue; }
+      if (h.present(r)) {
+        const command = h.remove && h.command?.(r);
+        if (!gone(command, exists)) { log(`${h.id}: already connected.`); continue; }
+        if (!(await exec(h.bin, h.remove)).ok) {
+          log(`${h.id}: its Studio entry starts ${command}, which is gone. Remove the entry, then run setup again.`);
+          continue;
+        }
+        repaired = true;
+      }
       if (h.id === "claude" || h.id === "codex") {
         const plugins = await exec(h.bin, ["plugin", "list", "--json"]);
         if (plugins.ok && hasPlugin(JSON.parse(plugins.out))) { log(`${h.id}: Studio plugin installed.`); continue; }
@@ -59,14 +79,14 @@ export async function registerTools(run, { print = false, exec = execute, log = 
         const legacy = await exec(h.bin, ["mcp", "get", "scout-canvas"]);
         if (legacy.ok) await exec(h.bin, ["mcp", "remove", "--scope", "user", "scout-canvas"]);
       }
-      log(result.ok ? `${h.id}: connected. New sessions can use Studio.` : `${h.id}: registration failed. See setup --print for the command.`);
+      log(result.ok ? `${h.id}: ${repaired ? "reconnected" : "connected"}. New sessions can use Studio.` : `${h.id}: registration failed. See setup --print for the command.`);
     } catch { log(`${h.id}: couldn't read MCP settings.`); }
   }
 }
 
 // Cursor uses a user JSON file. OpenCode has a native global add command, but its
 // "mcp list" starts configured servers. Inspect the global entry without starting them.
-export async function registerFileHosts(run, { print = false, exec = execute, log = console.log, home = os.homedir(), env = process.env } = {}) {
+export async function registerFileHosts(run, { print = false, exec = execute, log = console.log, home = os.homedir(), env = process.env, exists = fs.existsSync } = {}) {
   const cursorDir = path.join(home, ".cursor");
   const config = path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "opencode");
   const hosts = [
@@ -97,7 +117,9 @@ export async function registerFileHosts(run, { print = false, exec = execute, lo
       if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid configuration");
       const section = data[h.key] ?? {};
       if (typeof section !== "object" || Array.isArray(section)) throw Error("Invalid MCP configuration");
-      if (Object.hasOwn(section, name) || (h.id === "opencode" && Object.hasOwn(section.servers || {}, name))) { log(h.id + ": already configured."); continue; }
+      // Cursor's entry is this file's own JSON, so one whose command is gone can be replaced in place.
+      const repaired = h.id === "cursor" && gone(section[name]?.command, exists);
+      if (!repaired && (Object.hasOwn(section, name) || (h.id === "opencode" && Object.hasOwn(section.servers || {}, name)))) { log(h.id + ": already configured."); continue; }
       if (h.id === "opencode") {
         const r = await exec("opencode", ["mcp", "add", "--global", name, "--", ...cmd]);
         if (!r.ok) throw Error("Registration failed");
@@ -114,7 +136,7 @@ export async function registerFileHosts(run, { print = false, exec = execute, lo
           fs.renameSync(tmp, h.file);
         }
       }
-      log(h.id + ": connected. New sessions can use Studio.");
+      log(h.id + (repaired ? ": reconnected." : ": connected.") + " New sessions can use Studio.");
     } catch { log(h.id + ": couldn't update MCP settings. See setup --print."); }
     finally { if (tmp) fs.rmSync(tmp, { force: true }); }
   }

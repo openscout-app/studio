@@ -121,6 +121,66 @@ test("setup is idempotent and preserves existing registrations and plugins", asy
   await registerTools(["node", "studio", "mcp"], { print: true, exec: assert.fail, log() {} });
 });
 
+test("setup replaces a registration whose command is gone, and no other", async () => {
+  const calls = [], logs = [];
+  const state = { claude: "/gone/node", codex: "/gone/node" };
+  let removeWorks = true;
+  const exec = async (bin, args) => {
+    if (bin !== "claude" && bin !== "codex") return { missing: true };
+    if (args[0] === "plugin") return { ok: true, out: "[]" };
+    if (bin === "claude" && args[1] === "get") {
+      if (args[2] !== "scout-studio" || !state.claude) return { ok: false, error: "No MCP server named " + args[2] };
+      return { ok: true, out: `scout-studio:\n  Scope: User config\n  Status: ✘ Failed to connect\n  Type: stdio\n  Command: ${state.claude}\n  Args: studio mcp\n` };
+    }
+    if (bin === "codex" && args[1] === "list")
+      return { ok: true, out: JSON.stringify(state.codex ? [{ name: "scout-studio", transport: { type: "stdio", command: state.codex } }] : []) };
+    calls.push([bin, ...args]);
+    if (args[1] === "remove") { if (!removeWorks) return { ok: false }; state[bin] = null; }
+    if (args[1] === "add") state[bin] = "/here/node";
+    return { ok: true };
+  };
+  const opts = { exec, exists: p => p === "/here/node", log: m => logs.push(m) };
+  const run = ["/here/node", "studio", "mcp"];
+
+  await registerTools(run, opts);
+  assert.deepEqual(calls[0], ["claude", "mcp", "remove", "--scope", "user", "scout-studio"]);
+  assert.deepEqual(calls[1].slice(-5), ["/here/node", "studio", "mcp", "--host", "claude"]);
+  assert.deepEqual(calls[2], ["codex", "mcp", "remove", "scout-studio"]);
+  assert.deepEqual(calls[3].slice(-5), ["/here/node", "studio", "mcp", "--host", "codex"]);
+  assert.equal(calls.length, 4);
+  assert.ok(logs.includes("claude: reconnected. New sessions can use Studio."));
+
+  // The repaired entries start a program that exists, and a bare name is looked up on PATH: both stay.
+  await registerTools(run, opts);
+  state.claude = "npx";
+  await registerTools(run, opts);
+  assert.equal(calls.length, 4);
+
+  // An entry that can't be removed is reported and not added a second time.
+  state.claude = "/gone/node"; removeWorks = false; logs.length = 0;
+  await registerTools(run, opts);
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4][2], "remove");
+  assert.ok(logs.some(m => m.startsWith("claude: its Studio entry starts /gone/node, which is gone.")));
+});
+
+test("Cursor registration replaces an entry whose command is gone", async () => {
+  const home = path.join(dir, "stale-cursor");
+  const cfg = path.join(home, ".cursor/mcp.json");
+  fs.mkdirSync(path.dirname(cfg), { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { existing: { command: "/gone/other" }, "scout-studio": { command: "/gone/node", args: ["studio", "mcp"] } } }));
+  const logs = [];
+  const opts = { home, env: {}, log: m => logs.push(m), exec: async () => ({ missing: true }), exists: p => p === "/here/node" };
+  await registerFileHosts(["/here/node", "studio", "mcp"], opts);
+  const written = fs.readFileSync(cfg, "utf8");
+  const config = JSON.parse(written);
+  assert.deepEqual(config.mcpServers["scout-studio"], { command: "/here/node", args: ["studio", "mcp", "--host", "cursor"] });
+  assert.deepEqual(config.mcpServers.existing, { command: "/gone/other" });
+  assert.deepEqual(logs, ["cursor: reconnected. New sessions can use Studio."]);
+  await registerFileHosts(["/here/node", "studio", "mcp"], opts);
+  assert.equal(fs.readFileSync(cfg, "utf8"), written);
+});
+
 test("Cursor registration preserves other servers and user settings on repeated launch", async () => {
   const home = path.join(dir, "first-run");
   const cfg = path.join(home, ".cursor/mcp.json");
