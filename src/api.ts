@@ -75,6 +75,8 @@ export type SurfaceCounts = { items: number; subjects: number; shown: number; ca
 export type CanvasData = {
   at: number;
   hours: number;
+  launchCwd?: string;
+  detectedHarnesses?: string[];
   scout: { up: boolean; observedSurfaces?: boolean; url?: string; shows?: number; counts?: SurfaceCounts };
   projects: Project[];
   loading: Loading;

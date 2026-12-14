@@ -39,6 +39,45 @@ export function extraCodexRoots() {
   return alt !== CODEX_SESSIONS ? [alt] : [];
 }
 
+/** Fast check of which coding-agent harnesses are installed or have local session state on this machine. */
+export function detectLocalHarnesses() {
+  const home = os.homedir();
+  const pathDirs = [
+    ...(process.env.PATH || "").split(":"),
+    path.join(home, ".bun", "bin"),
+    path.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+  ].filter(Boolean);
+
+  const hasBin = (name) => {
+    for (const dir of pathDirs) {
+      try {
+        fs.accessSync(path.join(dir, name), fs.constants.X_OK);
+        return true;
+      } catch {}
+    }
+    return false;
+  };
+  const hasDir = (p) => {
+    try { return fs.statSync(p).isDirectory(); } catch { return false; }
+  };
+
+  const checks = [
+    { id: "claude", found: () => hasBin("claude") || hasDir(CLAUDE_PROJECTS) },
+    { id: "codex", found: () => hasBin("codex") || hasDir(CODEX_SESSIONS) || extraCodexRoots().some(hasDir) },
+    { id: "antigravity", found: () => hasBin("agy") || antigravityBrainRoots().some(hasDir) },
+    { id: "cursor", found: () => hasBin("cursor") || hasBin("cursor-agent") || hasDir(path.join(home, ".cursor")) },
+    { id: "grok", found: () => hasBin("grok") },
+    { id: "kimi", found: () => hasBin("kimi") || kimiSessionRoots().some(hasDir) },
+    { id: "hermes", found: () => hasBin("hermes") },
+    { id: "opencode", found: () => hasBin("opencode") || hasDir(path.join(home, ".config", "opencode")) },
+    { id: "pi", found: () => hasBin("pi") },
+  ];
+
+  return checks.filter((c) => c.found()).map((c) => c.id);
+}
+
 /** Existing harness directories on disk that live.mjs can fs.watch. */
 export function watchableRoots() {
   const candidates = [

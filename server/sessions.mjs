@@ -5,8 +5,8 @@
 // multi-harness transcript and workspace scanner using the same provenance and revision model.
 import { sharedInWindow } from "./shared-screens.mjs";
 import { codexFiles } from "./codex.mjs";
-import { antigravityBrainAssets, classifyTranscriptFile, extraHarnessFiles } from "./harnesses.mjs";
-import { discoverWorkspaceArtifacts } from "./artifacts.mjs";
+import { antigravityBrainAssets, classifyTranscriptFile, detectLocalHarnesses, extraHarnessFiles } from "./harnesses.mjs";
+import { discoverWorkspaceArtifacts, launchScanScopes } from "./artifacts.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -495,6 +495,8 @@ export async function canvas(hours = 4) {
     const out = {
       at: Date.now(),
       hours,
+      launchCwd: process.env.SCOUT_STUDIO_LAUNCH_CWD || process.cwd(),
+      detectedHarnesses: detectLocalHarnesses(),
       scout: {
         up: true,
         observedSurfaces: true,
@@ -719,58 +721,80 @@ export async function canvas(hours = 4) {
     projects.get(repo.root).sessions.push(session);
   }
 
-  for (const ws of discoverWorkspaceArtifacts(roots, since)) {
-    const repo = repoOf(ws.root);
-    const existingGroup = projects.get(repo.root);
-    const claimedPaths = new Set(
-      (existingGroup?.sessions || []).flatMap((s) => [
-        ...(s.shows || []).map((sh) => sh.path),
-        ...(s.screens || []).map((sc) => sc.file).filter(Boolean),
-      ]),
-    );
-    const unclaimedShows = ws.shows.filter((sh) => !claimedPaths.has(sh.path));
-    const unclaimedScreens = ws.screens.filter((sc) => !claimedPaths.has(sc.file));
-    if (!unclaimedShows.length && !unclaimedScreens.length) continue;
-    const branch = branchOf(ws.root);
-    for (const sh of unclaimedShows) {
-      sh.branch = branch || sh.branch;
-      sh.provenance = "workspace";
-    }
-    const wsId = `workspace:${repo.name}`;
-    const allAt = [...unclaimedShows.map((s) => s.at), ...unclaimedScreens.map((s) => s.at)];
-    const wsSession = {
-      id: wsId,
-      harness: "scout",
-      cwd: ws.root,
-      branch,
-      title: `Workspace · ${repo.name}`,
-      prompt: "",
-      firstAt: Math.min(...allAt),
-      lastAt: Math.max(...allAt),
-      open: false,
-      working: false,
-      attention: null,
-      now: null,
-      screens: unclaimedScreens.map((sc) => ({
-        id: `${wsId}:${sc.hash}`,
-        hash: sc.hash,
-        ext: sc.ext,
-        w: sc.w,
-        h: sc.h,
-        at: sc.at,
-        tool: sc.tool,
-        url: null,
-        file: sc.file,
-        caption: sc.caption || "",
-        before: null,
+  const addWorkspaceResults = (results) => {
+    for (const ws of results) {
+      const repo = repoOf(ws.root);
+      const existingGroup = projects.get(repo.root);
+      const claimedPaths = new Set(
+        (existingGroup?.sessions || []).flatMap((s) => [
+          ...(s.shows || []).map((sh) => sh.path),
+          ...(s.screens || []).map((sc) => sc.file).filter(Boolean),
+        ]),
+      );
+      const unclaimedShows = ws.shows.filter((sh) => !claimedPaths.has(sh.path));
+      const unclaimedScreens = ws.screens.filter((sc) => !claimedPaths.has(sc.file));
+      if (!unclaimedShows.length && !unclaimedScreens.length) continue;
+      const branch = branchOf(ws.root);
+      for (const sh of unclaimedShows) {
+        sh.branch = branch || sh.branch;
+        sh.provenance = "workspace";
+      }
+      const wsId = `workspace:${repo.name}`;
+      const allAt = [...unclaimedShows.map((s) => s.at), ...unclaimedScreens.map((s) => s.at)];
+      const wsSession = {
+        id: wsId,
+        harness: "scout",
+        cwd: ws.root,
+        branch,
+        title: `Workspace · ${repo.name}`,
+        prompt: "",
+        firstAt: Math.min(...allAt),
+        lastAt: Math.max(...allAt),
         open: false,
-        provenance: "workspace",
-        revision: sc.revision || 1,
-      })),
-      shows: unclaimedShows,
-    };
-    if (!projects.has(repo.root)) projects.set(repo.root, { name: repo.name, root: repo.root, sessions: [] });
-    projects.get(repo.root).sessions.push(wsSession);
+        working: false,
+        attention: null,
+        now: null,
+        screens: unclaimedScreens.map((sc) => ({
+          id: `${wsId}:${sc.hash}`,
+          hash: sc.hash,
+          ext: sc.ext,
+          w: sc.w,
+          h: sc.h,
+          at: sc.at,
+          tool: sc.tool,
+          url: null,
+          file: sc.file,
+          caption: sc.caption || "",
+          before: null,
+          open: false,
+          provenance: "workspace",
+          revision: sc.revision || 1,
+        })),
+        shows: unclaimedShows,
+      };
+      if (!projects.has(repo.root)) projects.set(repo.root, { name: repo.name, root: repo.root, sessions: [] });
+      projects.get(repo.root).sessions.push(wsSession);
+    }
+  };
+
+  addWorkspaceResults(discoverWorkspaceArtifacts(roots, since));
+
+  // Progressive local discovery when transcripts & runtime yielded nothing:
+  // 1. Scan the launch repo / directory within the active window.
+  // 2. At the widest window (14d+), relax recency in the launch repo, then expand 1-2 levels up to sibling repos.
+  if (projects.size === 0) {
+    const scopes = launchScanScopes();
+    if (scopes.primary.length) {
+      addWorkspaceResults(discoverWorkspaceArtifacts(scopes.primary, since, { includeRootFiles: true }));
+    }
+    if (projects.size === 0 && hours >= 336) {
+      if (scopes.primary.length) {
+        addWorkspaceResults(discoverWorkspaceArtifacts(scopes.primary, 0, { includeRootFiles: true }));
+      }
+      if (projects.size === 0 && scopes.expanded.length) {
+        addWorkspaceResults(discoverWorkspaceArtifacts(scopes.expanded, 0, { includeRootFiles: true }));
+      }
+    }
   }
 
   const list = [...projects.values()];
@@ -783,6 +807,8 @@ export async function canvas(hours = 4) {
   const out = {
     at: Date.now(),
     hours,
+    launchCwd: process.env.SCOUT_STUDIO_LAUNCH_CWD || process.cwd(),
+    detectedHarnesses: detectLocalHarnesses(),
     scout: { up: runtimeUp, observedSurfaces: false, url: runtimeUrl(), shows: shows.length },
     projects: list,
     loading: { done: l.done, first: l.first, read, total, sessions },

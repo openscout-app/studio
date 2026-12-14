@@ -26,11 +26,14 @@ function steps(data: CanvasData | null, hours: number, ready: boolean, returning
   ];
 }
 
-export function Arrival({ data, error, hours, filtered, ready, returning, landedOn, controls, children }: {
+export function Arrival({ data, error, hours, filtered, ready, returning, landedOn, controls, emptyState, children }: {
   data: CanvasData | null; error: string | null; hours: number; filtered: boolean; ready: boolean;
   returning?: "back" | "link"; landedOn?: string;
   /** what floats over the canvas once it shows, and over "nothing matches" so a filter can be undone */
-  controls?: ReactNode; children: ReactNode;
+  controls?: ReactNode;
+  /** rendered when the scan finishes with no items and no active filter */
+  emptyState?: ReactNode;
+  children: ReactNode;
 }) {
   // how many steps have checked off; each waits for the one before and for its own condition
   const [checked, setChecked] = useState(0);
@@ -48,6 +51,7 @@ export function Arrival({ data, error, hours, filtered, ready, returning, landed
   const empty = !!data && data.loading.done && !ready;
   if (error && !data) return <Message title="The canvas couldn't load" text={error} />;
   if (empty && checked >= 2) {
+    if (!filtered && emptyState) return <>{emptyState}</>;
     return <>
       <Message title="No screens here" text={filtered ? "Nothing matches. Clear the search, or show more with the controls at the top right." : `No session shared a screen ${steps(data, hours, false)[1].detail?.replace(/^\d+ sessions? /, "")}.`} />
       {controls}
