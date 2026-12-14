@@ -163,7 +163,7 @@ if (args[0] === "mcp") {
   const open = !args.includes("--no-open");
   const forceRestart = args[0] === "restart" || args.includes("--restart");
   const dist = path.join(path.dirname(BIN), "..", "dist", "index.html");
-  if (!fs.existsSync(dist)) fail("the app isn't built. Run `npm run build` first.");
+  if (!fs.existsSync(dist)) fail("the app isn't built. Run `bun --bun run build:ui` first.");
   const show = (url) => { if (open && process.platform === "darwin") execFile("open", [url], () => {}); };
   const bind = async (port) => {
     const server = await serve(port);

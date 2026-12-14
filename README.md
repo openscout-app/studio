@@ -34,9 +34,9 @@ From a clone:
 ```sh
 git clone https://github.com/openscout-app/studio.git
 cd studio
-npm install
-npm run build
-npm start          # or `npm run dev` for hot reload
+bun install
+bun --bun run build:ui
+npm start          # or `bun --bun run dev` for hot reload
 ```
 
 Studio uses:
