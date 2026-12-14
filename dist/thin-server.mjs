@@ -3152,11 +3152,74 @@ const WORKSPACE_DIRS = [
   "design",
   "plans",
   "reviews",
+  "research",
   "artifacts",
   "scratch",
-  "docs/studies"
+  "docs/studies",
+  "docs",
+  "screenshots"
 ];
 const wsCache = /* @__PURE__ */ new Map();
+function hasProjectMarker(dir) {
+  for (const marker of [".git", "package.json", "plans", "docs", "design", "reviews", "research"]) {
+    try {
+      if (fs.existsSync(path.join(dir, marker))) return true;
+    } catch {
+    }
+  }
+  return false;
+}
+function launchScanScopes(startCwd = process.env.SCOUT_STUDIO_LAUNCH_CWD || process.cwd()) {
+  const realStart = safeRealpath(startCwd);
+  if (!realStart || !isSafeProjectRoot(realStart)) return { primary: [], expanded: [] };
+  let gitRoot = null;
+  let cur = realStart;
+  for (let i = 0; i < 6; i++) {
+    if (!isSafeProjectRoot(cur)) break;
+    try {
+      if (fs.existsSync(path.join(cur, ".git"))) {
+        gitRoot = cur;
+        break;
+      }
+    } catch {
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  const primaryRoot = gitRoot || realStart;
+  const primary = [primaryRoot];
+  const expandedSet = /* @__PURE__ */ new Set();
+  const parent1 = path.dirname(primaryRoot);
+  if (parent1 !== primaryRoot && isSafeProjectRoot(parent1)) {
+    expandedSet.add(parent1);
+    const siblings = [];
+    let entries2 = [];
+    try {
+      entries2 = fs.readdirSync(parent1, { withFileTypes: true });
+    } catch {
+    }
+    for (const ent of entries2) {
+      if (ent.name.startsWith(".") || ent.isSymbolicLink() || !ent.isDirectory()) continue;
+      const full = path.join(parent1, ent.name);
+      if (full === primaryRoot || BUILD_DIR_RE.test(full) || !isSafeProjectRoot(full)) continue;
+      if (!hasProjectMarker(full)) continue;
+      try {
+        const st = fs.statSync(full);
+        siblings.push({ dir: full, mtimeMs: st.mtimeMs });
+      } catch {
+      }
+    }
+    siblings.sort((a, b2) => b2.mtimeMs - a.mtimeMs);
+    for (const s of siblings.slice(0, 8)) expandedSet.add(s.dir);
+    const parent2 = path.dirname(parent1);
+    if (parent2 !== parent1 && isSafeProjectRoot(parent2) && expandedSet.size < 4) {
+      expandedSet.add(parent2);
+    }
+  }
+  expandedSet.delete(primaryRoot);
+  return { primary, expanded: [...expandedSet] };
+}
 function walkShallow(dir, maxDepth, out = [], depth = 0) {
   if (depth > maxDepth) return out;
   let entries2 = [];
@@ -3177,14 +3240,16 @@ function walkShallow(dir, maxDepth, out = [], depth = 0) {
   }
   return out;
 }
-function discoverWorkspaceArtifacts(roots, since) {
-  const bucket = Math.floor(since / 6e4);
+function discoverWorkspaceArtifacts(roots, since, opts = {}) {
+  const includeRootFiles = Boolean(opts.includeRootFiles);
+  const bucket = since > 0 ? Math.floor(since / 6e4) : 0;
   const out = [];
   for (const root2 of roots) {
     if (!root2 || !isSafeProjectRoot(root2)) continue;
     const realRoot = safeRealpath(root2);
     if (!realRoot) continue;
-    const hit = wsCache.get(realRoot);
+    const cacheKey = `${realRoot}:${includeRootFiles ? 1 : 0}`;
+    const hit = wsCache.get(cacheKey);
     if (hit && hit.sinceBucket === bucket && Date.now() - hit.at < 15e3) {
       if (hit.shows.length || hit.screens.length) out.push({ root: realRoot, ...hit });
       continue;
@@ -3194,6 +3259,9 @@ function discoverWorkspaceArtifacts(roots, since) {
     for (const sub of WORKSPACE_DIRS) {
       const target = path.join(realRoot, sub);
       if (fs.existsSync(target)) walkShallow(target, 3, candidates);
+    }
+    if (includeRootFiles) {
+      walkShallow(realRoot, 0, candidates);
     }
     const recent = [];
     for (const file of new Set(candidates)) {
@@ -3207,7 +3275,7 @@ function discoverWorkspaceArtifacts(roots, since) {
     const shows = [];
     const screens = [];
     for (const item of recent) {
-      if (IMG_EXT.test(item.file) && /(?:^|\/)(?:scratch|artifacts|design)(?:\/|$)/.test(item.file)) {
+      if (IMG_EXT.test(item.file) && /(?:^|\/)(?:scratch|artifacts|design|screenshots|docs)(?:\/|$)/.test(item.file)) {
         if (screens.length < 12) {
           const sc = ingestImageFile(item.file, realRoot, allowed, {
             at: Math.floor(item.mtimeMs),
@@ -3230,7 +3298,7 @@ function discoverWorkspaceArtifacts(roots, since) {
         if (sh) shows.push(sh);
       }
     }
-    wsCache.set(realRoot, { at: Date.now(), sinceBucket: bucket, shows, screens });
+    wsCache.set(cacheKey, { at: Date.now(), sinceBucket: bucket, shows, screens });
     if (shows.length || screens.length) out.push({ root: realRoot, shows, screens });
   }
   return out;
@@ -3265,6 +3333,45 @@ function extraCodexRoots() {
   if (process.env.CODEX_HOME) return [];
   const alt = path.join(os.homedir(), ".openai-codex", "sessions");
   return alt !== CODEX_SESSIONS ? [alt] : [];
+}
+function detectLocalHarnesses() {
+  const home = os.homedir();
+  const pathDirs = [
+    ...(process.env.PATH || "").split(":"),
+    path.join(home, ".bun", "bin"),
+    path.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin"
+  ].filter(Boolean);
+  const hasBin = (name) => {
+    for (const dir of pathDirs) {
+      try {
+        fs.accessSync(path.join(dir, name), fs.constants.X_OK);
+        return true;
+      } catch {
+      }
+    }
+    return false;
+  };
+  const hasDir = (p) => {
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const checks = [
+    { id: "claude", found: () => hasBin("claude") || hasDir(CLAUDE_PROJECTS) },
+    { id: "codex", found: () => hasBin("codex") || hasDir(CODEX_SESSIONS) || extraCodexRoots().some(hasDir) },
+    { id: "antigravity", found: () => hasBin("agy") || antigravityBrainRoots().some(hasDir) },
+    { id: "cursor", found: () => hasBin("cursor") || hasBin("cursor-agent") || hasDir(path.join(home, ".cursor")) },
+    { id: "grok", found: () => hasBin("grok") },
+    { id: "kimi", found: () => hasBin("kimi") || kimiSessionRoots().some(hasDir) },
+    { id: "hermes", found: () => hasBin("hermes") },
+    { id: "opencode", found: () => hasBin("opencode") || hasDir(path.join(home, ".config", "opencode")) },
+    { id: "pi", found: () => hasBin("pi") }
+  ];
+  return checks.filter((c) => c.found()).map((c) => c.id);
 }
 function watchableRoots() {
   const candidates = [
@@ -4398,6 +4505,8 @@ async function canvas(hours = 4) {
     const out2 = {
       at: Date.now(),
       hours,
+      launchCwd: process.env.SCOUT_STUDIO_LAUNCH_CWD || process.cwd(),
+      detectedHarnesses: detectLocalHarnesses(),
       scout: {
         up: true,
         observedSurfaces: true,
@@ -4612,58 +4721,75 @@ async function canvas(hours = 4) {
     if (!projects.has(repo.root)) projects.set(repo.root, { name: repo.name, root: repo.root, sessions: [] });
     projects.get(repo.root).sessions.push(session);
   }
-  for (const ws of discoverWorkspaceArtifacts(roots, since)) {
-    const repo = repoOf(ws.root);
-    const existingGroup = projects.get(repo.root);
-    const claimedPaths = new Set(
-      (existingGroup?.sessions || []).flatMap((s) => [
-        ...(s.shows || []).map((sh) => sh.path),
-        ...(s.screens || []).map((sc) => sc.file).filter(Boolean)
-      ])
-    );
-    const unclaimedShows = ws.shows.filter((sh) => !claimedPaths.has(sh.path));
-    const unclaimedScreens = ws.screens.filter((sc) => !claimedPaths.has(sc.file));
-    if (!unclaimedShows.length && !unclaimedScreens.length) continue;
-    const branch = branchOf(ws.root);
-    for (const sh of unclaimedShows) {
-      sh.branch = branch || sh.branch;
-      sh.provenance = "workspace";
-    }
-    const wsId = `workspace:${repo.name}`;
-    const allAt = [...unclaimedShows.map((s) => s.at), ...unclaimedScreens.map((s) => s.at)];
-    const wsSession = {
-      id: wsId,
-      harness: "scout",
-      cwd: ws.root,
-      branch,
-      title: `Workspace · ${repo.name}`,
-      prompt: "",
-      firstAt: Math.min(...allAt),
-      lastAt: Math.max(...allAt),
-      open: false,
-      working: false,
-      attention: null,
-      now: null,
-      screens: unclaimedScreens.map((sc) => ({
-        id: `${wsId}:${sc.hash}`,
-        hash: sc.hash,
-        ext: sc.ext,
-        w: sc.w,
-        h: sc.h,
-        at: sc.at,
-        tool: sc.tool,
-        url: null,
-        file: sc.file,
-        caption: sc.caption || "",
-        before: null,
+  const addWorkspaceResults = (results) => {
+    for (const ws of results) {
+      const repo = repoOf(ws.root);
+      const existingGroup = projects.get(repo.root);
+      const claimedPaths = new Set(
+        (existingGroup?.sessions || []).flatMap((s) => [
+          ...(s.shows || []).map((sh) => sh.path),
+          ...(s.screens || []).map((sc) => sc.file).filter(Boolean)
+        ])
+      );
+      const unclaimedShows = ws.shows.filter((sh) => !claimedPaths.has(sh.path));
+      const unclaimedScreens = ws.screens.filter((sc) => !claimedPaths.has(sc.file));
+      if (!unclaimedShows.length && !unclaimedScreens.length) continue;
+      const branch = branchOf(ws.root);
+      for (const sh of unclaimedShows) {
+        sh.branch = branch || sh.branch;
+        sh.provenance = "workspace";
+      }
+      const wsId = `workspace:${repo.name}`;
+      const allAt = [...unclaimedShows.map((s) => s.at), ...unclaimedScreens.map((s) => s.at)];
+      const wsSession = {
+        id: wsId,
+        harness: "scout",
+        cwd: ws.root,
+        branch,
+        title: `Workspace · ${repo.name}`,
+        prompt: "",
+        firstAt: Math.min(...allAt),
+        lastAt: Math.max(...allAt),
         open: false,
-        provenance: "workspace",
-        revision: sc.revision || 1
-      })),
-      shows: unclaimedShows
-    };
-    if (!projects.has(repo.root)) projects.set(repo.root, { name: repo.name, root: repo.root, sessions: [] });
-    projects.get(repo.root).sessions.push(wsSession);
+        working: false,
+        attention: null,
+        now: null,
+        screens: unclaimedScreens.map((sc) => ({
+          id: `${wsId}:${sc.hash}`,
+          hash: sc.hash,
+          ext: sc.ext,
+          w: sc.w,
+          h: sc.h,
+          at: sc.at,
+          tool: sc.tool,
+          url: null,
+          file: sc.file,
+          caption: sc.caption || "",
+          before: null,
+          open: false,
+          provenance: "workspace",
+          revision: sc.revision || 1
+        })),
+        shows: unclaimedShows
+      };
+      if (!projects.has(repo.root)) projects.set(repo.root, { name: repo.name, root: repo.root, sessions: [] });
+      projects.get(repo.root).sessions.push(wsSession);
+    }
+  };
+  addWorkspaceResults(discoverWorkspaceArtifacts(roots, since));
+  if (projects.size === 0) {
+    const scopes = launchScanScopes();
+    if (scopes.primary.length) {
+      addWorkspaceResults(discoverWorkspaceArtifacts(scopes.primary, since, { includeRootFiles: true }));
+    }
+    if (projects.size === 0 && hours >= 336) {
+      if (scopes.primary.length) {
+        addWorkspaceResults(discoverWorkspaceArtifacts(scopes.primary, 0, { includeRootFiles: true }));
+      }
+      if (projects.size === 0 && scopes.expanded.length) {
+        addWorkspaceResults(discoverWorkspaceArtifacts(scopes.expanded, 0, { includeRootFiles: true }));
+      }
+    }
   }
   const list = [...projects.values()];
   for (const p of list) {
@@ -4675,6 +4801,8 @@ async function canvas(hours = 4) {
   const out = {
     at: Date.now(),
     hours,
+    launchCwd: process.env.SCOUT_STUDIO_LAUNCH_CWD || process.cwd(),
+    detectedHarnesses: detectLocalHarnesses(),
     scout: { up: runtimeUp, observedSurfaces: false, url: runtimeUrl(), shows: shows.length },
     projects: list,
     loading: { done: l.done, first: l.first, read: read2, total, sessions }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { FirstStudyDocument } from "./FirstRun";
 import {
   ago,
   img,
@@ -236,9 +237,52 @@ export function Library({
 
         <div className="library-list">
           {sections.length === 0 ? (
-            <div className="library-empty-rail">
-              {data ? "No surfaces match this filter." : "Loading library…"}
-            </div>
+            data && !query.trim() && filter === "all" ? (
+              <>
+                <section className="library-group" data-provenance="workspace">
+                  <header className="library-group-head">
+                    <span className="library-group-label">
+                      <span className="library-prov-dot" data-provenance="workspace" />
+                      <span>Start here</span>
+                    </span>
+                    <span className="library-group-count">1</span>
+                  </header>
+                  <button
+                    type="button"
+                    className="library-row active"
+                    aria-current="page"
+                  >
+                    <span className="library-kind-dot" data-kind="show" data-provenance="workspace" />
+                    <span className="library-row-main">
+                      <span className="library-row-top">
+                        <span className="library-row-title">How Studio works</span>
+                      </span>
+                      <span className="library-row-meta">
+                        <span className="library-row-sub">First Study · 3 min read</span>
+                      </span>
+                    </span>
+                  </button>
+                </section>
+                <div className="library-tree-placeholder" aria-label="Upcoming library sections">
+                  <div className="library-tree-branch">
+                    <span className="library-tree-folder">design/studio/</span>
+                    <span className="library-tree-hint">Interactive HTML studies</span>
+                  </div>
+                  <div className="library-tree-branch">
+                    <span className="library-tree-folder">plans/ &amp; docs/</span>
+                    <span className="library-tree-hint">Specs, briefs, and reviews</span>
+                  </div>
+                  <div className="library-tree-branch">
+                    <span className="library-tree-folder">scratch/</span>
+                    <span className="library-tree-hint">Screenshots &amp; before/after wipes</span>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="library-empty-rail">
+                {data ? "No surfaces match this filter." : "Loading library…"}
+              </div>
+            )
           ) : (
             sections.map((sec) => (
               <section key={sec.key} className="library-group" data-provenance={sec.provenance}>
@@ -288,10 +332,16 @@ export function Library({
 
       <section className="library-stage" aria-label="Artifact preview">
         {!selected ? (
-          <div className="library-empty-stage">
-            <h2>Library</h2>
-            <p>Shown, written, workspace, and captured surfaces from your agents appear here with revision history.</p>
-          </div>
+          data && !query.trim() && filter === "all" ? (
+            <div className="fs-scroll">
+              <FirstStudyDocument launchCwd={data.launchCwd} />
+            </div>
+          ) : (
+            <div className="library-empty-stage">
+              <h2>No matching items</h2>
+              <p>Clear your search or switch the filter above to see everything in your library.</p>
+            </div>
+          )
         ) : (
           <>
             <header className="library-head">

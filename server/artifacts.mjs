@@ -435,12 +435,82 @@ const WORKSPACE_DIRS = [
   "design",
   "plans",
   "reviews",
+  "research",
   "artifacts",
   "scratch",
   "docs/studies",
+  "docs",
+  "screenshots",
 ];
 
-const wsCache = new Map(); // root -> { at, sinceBucket, shows, screens }
+const wsCache = new Map(); // `${root}:${includeRootFiles ? 1 : 0}` -> { at, sinceBucket, shows, screens }
+
+function hasProjectMarker(dir) {
+  for (const marker of [".git", "package.json", "plans", "docs", "design", "reviews", "research"]) {
+    try {
+      if (fs.existsSync(path.join(dir, marker))) return true;
+    } catch {}
+  }
+  return false;
+}
+
+/**
+ * Progressive local scan roots starting from where Studio was launched:
+ * - `primary`: the current git repo root (or launch directory itself if safe)
+ * - `expanded`: parent container (1-2 levels up) and up to 8 recent sibling repos
+ * Never returns $HOME, /, or broad user directories (Desktop/Downloads/Documents/Library).
+ */
+export function launchScanScopes(startCwd = process.env.SCOUT_STUDIO_LAUNCH_CWD || process.cwd()) {
+  const realStart = safeRealpath(startCwd);
+  if (!realStart || !isSafeProjectRoot(realStart)) return { primary: [], expanded: [] };
+
+  let gitRoot = null;
+  let cur = realStart;
+  for (let i = 0; i < 6; i++) {
+    if (!isSafeProjectRoot(cur)) break;
+    try {
+      if (fs.existsSync(path.join(cur, ".git"))) {
+        gitRoot = cur;
+        break;
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
+  const primaryRoot = gitRoot || realStart;
+  const primary = [primaryRoot];
+  const expandedSet = new Set();
+
+  const parent1 = path.dirname(primaryRoot);
+  if (parent1 !== primaryRoot && isSafeProjectRoot(parent1)) {
+    expandedSet.add(parent1);
+    const siblings = [];
+    let entries = [];
+    try { entries = fs.readdirSync(parent1, { withFileTypes: true }); } catch {}
+    for (const ent of entries) {
+      if (ent.name.startsWith(".") || ent.isSymbolicLink() || !ent.isDirectory()) continue;
+      const full = path.join(parent1, ent.name);
+      if (full === primaryRoot || BUILD_DIR_RE.test(full) || !isSafeProjectRoot(full)) continue;
+      if (!hasProjectMarker(full)) continue;
+      try {
+        const st = fs.statSync(full);
+        siblings.push({ dir: full, mtimeMs: st.mtimeMs });
+      } catch {}
+    }
+    siblings.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const s of siblings.slice(0, 8)) expandedSet.add(s.dir);
+
+    const parent2 = path.dirname(parent1);
+    if (parent2 !== parent1 && isSafeProjectRoot(parent2) && expandedSet.size < 4) {
+      expandedSet.add(parent2);
+    }
+  }
+
+  expandedSet.delete(primaryRoot);
+  return { primary, expanded: [...expandedSet] };
+}
 
 function walkShallow(dir, maxDepth, out = [], depth = 0) {
   if (depth > maxDepth) return out;
@@ -460,14 +530,16 @@ function walkShallow(dir, maxDepth, out = [], depth = 0) {
 }
 
 /** Discover recent visual studies, plans, and scratch screenshots in active repository roots. */
-export function discoverWorkspaceArtifacts(roots, since) {
-  const bucket = Math.floor(since / 60_000);
+export function discoverWorkspaceArtifacts(roots, since, opts = {}) {
+  const includeRootFiles = Boolean(opts.includeRootFiles);
+  const bucket = since > 0 ? Math.floor(since / 60_000) : 0;
   const out = [];
   for (const root of roots) {
     if (!root || !isSafeProjectRoot(root)) continue;
     const realRoot = safeRealpath(root);
     if (!realRoot) continue;
-    const hit = wsCache.get(realRoot);
+    const cacheKey = `${realRoot}:${includeRootFiles ? 1 : 0}`;
+    const hit = wsCache.get(cacheKey);
     if (hit && hit.sinceBucket === bucket && Date.now() - hit.at < 15_000) {
       if (hit.shows.length || hit.screens.length) out.push({ root: realRoot, ...hit });
       continue;
@@ -477,6 +549,9 @@ export function discoverWorkspaceArtifacts(roots, since) {
     for (const sub of WORKSPACE_DIRS) {
       const target = path.join(realRoot, sub);
       if (fs.existsSync(target)) walkShallow(target, 3, candidates);
+    }
+    if (includeRootFiles) {
+      walkShallow(realRoot, 0, candidates);
     }
     const recent = [];
     for (const file of new Set(candidates)) {
@@ -490,7 +565,7 @@ export function discoverWorkspaceArtifacts(roots, since) {
     const shows = [];
     const screens = [];
     for (const item of recent) {
-      if (IMG_EXT.test(item.file) && /(?:^|\/)(?:scratch|artifacts|design)(?:\/|$)/.test(item.file)) {
+      if (IMG_EXT.test(item.file) && /(?:^|\/)(?:scratch|artifacts|design|screenshots|docs)(?:\/|$)/.test(item.file)) {
         if (screens.length < 12) {
           const sc = ingestImageFile(item.file, realRoot, allowed, {
             at: Math.floor(item.mtimeMs),
@@ -513,7 +588,7 @@ export function discoverWorkspaceArtifacts(roots, since) {
         if (sh) shows.push(sh);
       }
     }
-    wsCache.set(realRoot, { at: Date.now(), sinceBucket: bucket, shows, screens });
+    wsCache.set(cacheKey, { at: Date.now(), sinceBucket: bucket, shows, screens });
     if (shows.length || screens.length) out.push({ root: realRoot, shows, screens });
   }
   return out;

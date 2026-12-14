@@ -14,6 +14,7 @@ import {
 } from "scout-app/shell";
 import { api, count, type CanvasData, type Note, type Pointer, type Screen, type Session, type Show } from "./api";
 import { Canvas } from "./Canvas";
+import { FirstRun, FirstStudyModal } from "./FirstRun";
 import { Library, type LibraryFilter } from "./Library";
 import { Arrival, Progress } from "./Loading";
 import { Stage } from "./Stage";
@@ -22,7 +23,7 @@ import { layout, type Area } from "./scene";
 import { readPlace } from "./place";
 import { NO_VIEW, START_HOURS, ViewControls, wider, type Filter, type View } from "./Controls";
 
-const SETUP = "npx openscout-app/studio setup";
+const SETUP = "npx github:openscout-app/studio setup";
 
 interface StudioHostStatus extends ScoutThinStatusBase {
   localSessions: number;
@@ -68,6 +69,7 @@ export function App() {
   const { pathname } = useBrowserLocation();
   const isLibrary = !embedded && (pathname === "/library" || pathname.startsWith("/library/") || new URLSearchParams(location.search).get("view") === "library");
   const [reading, setReading] = useState<{ show: Show; shows?: Show[] } | null>(null);
+  const [readingFirstStudy, setReadingFirstStudy] = useState(false);
   const [fanned, setFanned] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<Filter>(
     initialFilter === "changed" || initialFilter === "notes" ? initialFilter : "all",
@@ -242,12 +244,12 @@ export function App() {
           detail: hostStatus?.runtimeUrl || "Scout's runtime answers on this host; notes go to sessions through it",
         }
       : {
-          label: hostStatus ? `Local canvas · ${hostStatus.localSessions}` : "Scout isn't running",
+          label: hostStatus && hostStatus.localSessions > 0 ? `Local canvas · ${hostStatus.localSessions}` : "Local canvas",
           tone: "local" as const,
           detail: `Scout's runtime isn't answering; notes wait until it is. To start it: ${SETUP}`,
         };
 
-  const callout = (data && !data.scout.up) || (hostStatus && !hostStatus.runtimeUp)
+  const callout = counts.sessions > 0 && ((data && !data.scout.up) || (hostStatus && !hostStatus.runtimeUp))
     ? {
         title: "Scout runtime is not running yet.",
         description: "Local screenshots still appear on the canvas. Start Scout's runtime to deliver pinned notes back to sessions.",
@@ -257,7 +259,7 @@ export function App() {
       }
     : null;
 
-  const headerActions = data ? (
+  const headerActions = data && counts.sessions > 0 ? (
     <span className="chip counts">
       {counts.working > 0 && <><span className="dot accent" />{counts.working} working · </>}
       {count(counts.sessions, "session")}
@@ -315,7 +317,15 @@ export function App() {
         ) : (
           <Arrival data={data} error={error} hours={hours} filtered={!!query || filter !== "all" || viewing} ready={ready}
             returning={linked ? "link" : place ? "back" : undefined} landedOn={landedOn}
-            controls={data && <ViewControls data={data} hours={hours} setHours={pick} filter={filter} setFilter={setFilter} view={view} setView={setView} />}>
+            controls={data && <ViewControls data={data} hours={hours} setHours={pick} filter={filter} setFilter={setFilter} view={view} setView={setView} />}
+            emptyState={
+              <FirstRun
+                launchCwd={data?.launchCwd}
+                detectedHarnesses={data?.detectedHarnesses}
+                scoutUp={runtimeUp}
+                onOpenFirstStudy={() => setReadingFirstStudy(true)}
+              />
+            }>
             {scene && ready && (
               <Canvas
                 key={`${hours}:${landKey.startsWith("link:") ? landKey : ""}`}
@@ -335,6 +345,12 @@ export function App() {
         )}
       </main>
       {missing && <div className="toast" role="alert" onClick={() => { setMissing(null); history.replaceState(null, "", "/"); }}>{missing}</div>}
+      {readingFirstStudy && (
+        <FirstStudyModal
+          launchCwd={data?.launchCwd}
+          onClose={() => setReadingFirstStudy(false)}
+        />
+      )}
       {reading && (
         <Reader
           show={reading.show}
