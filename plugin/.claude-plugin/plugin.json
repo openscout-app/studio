@@ -6,7 +6,7 @@
     "name": "OpenScout",
     "url": "https://openscout.app"
   },
-  "homepage": "https://openscout.app",
+  "homepage": "https://openscout.app/studio",
   "repository": "https://github.com/openscout-app/studio",
   "license": "Apache-2.0",
   "keywords": [

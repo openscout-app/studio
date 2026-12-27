@@ -137,7 +137,7 @@ The same tools also come as a plugin, in `plugin/`, listed in the `openscout` ma
 | App | Install |
 | --- | --- |
 | Claude Code | `claude plugin marketplace add openscout-app/claude-scout`, then `claude plugin install scout-studio@openscout` |
-| Codex | `codex plugin marketplace add openscout-app/claude-scout`, then `codex plugin add scout-studio@openscout` |
+| Codex | `codex plugin marketplace add openscout-app/codex-scout`, then `codex plugin add scout-studio@openscout` |
 | T3 Code | Runs Claude Code, so install it for Claude Code. |
 | Capy | Add `https://github.com/openscout-app/studio/tree/main/plugin` as a plugin. |
 
