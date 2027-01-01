@@ -269,6 +269,21 @@ function onEntry(s, e) {
   }
 }
 
+/**
+ * A note can reach a session outside a plain prompt: a Claude Code channel event, a queued message,
+ * an attachment. Its marker in such an entry still means it arrived, and what the session says
+ * next answers it. Tool results don't count: they are the session reading, not receiving.
+ */
+function arrivedOutsidePrompt(s, e, raw) {
+  const content = e.message?.content;
+  if (Array.isArray(content) && content.some((b) => b?.type === "tool_result")) return;
+  const fresh = [...new Set([...raw.matchAll(MARK)].map((x) => x[1]))].filter((id) => !(id in s.arrived));
+  if (!fresh.length) return;
+  const at = Date.parse(e.timestamp || "") || Date.now();
+  for (const id of fresh) { s.arrived[id] = at; s.answers[id] = []; }
+  s.mark = fresh;
+}
+
 const tick = () => new Promise((r) => setImmediate(r));
 const reading = new Map(); // transcript path -> the read in progress
 
@@ -309,6 +324,9 @@ async function read(file, owner, meta = {}) {
           else if (s.harness === "kimi" || String(e.type || "").startsWith("turn.") || e.type === "context.append_loop_event") e = kimiEntry(e);
           else if (e.payload && !e.message) e = codexEntry(e);
           if (e) onEntry(s, e);
+          if (e && e.type !== "assistant" && data.indexOf("[scout-studio:n_", pos) >= 0 && data.indexOf("[scout-studio:n_", pos) < nl) {
+            arrivedOutsidePrompt(s, e, data.toString("utf8", pos, nl));
+          }
         }
         s.carry = Buffer.from(data.subarray(pos));
         s.line = null;

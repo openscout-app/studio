@@ -99,7 +99,34 @@ For Claude Code and Codex, Scout tries to deliver the note to the live session. 
 
 The message carries a marker (`[scout-studio:n_…]`). The canvas finds the marker in the session's transcript, which shows that the note arrived, and it shows what the session said after it.
 
-Notes are kept in `~/.openscout/.studio/notes.json` (`SCOUT_STUDIO_HOME` moves the folder; with `OPENSCOUT_HOME` set, it is `$OPENSCOUT_HOME/.studio`). A host that still has `~/.scout-studio` or `~/.scout-canvas` from before keeps using it until the new folder exists. The server listens on 127.0.0.1 only and refuses requests from other sites, so no web page can send notes into your sessions.
+Notes are kept in `~/.openscout/.studio/notes.json` (`SCOUT_STUDIO_HOME` moves the folder; with `OPENSCOUT_HOME` set, it is `$OPENSCOUT_HOME/.studio`). A host that still has `~/.scout-studio` or `~/.scout-canvas` from before keeps using it until the new folder exists. The server listens on 127.0.0.1 only and refuses requests from other sites, so no web page can send notes into your sessions. The one exception is study comments, below: a page served from this machine's loopback (`http://127.0.0.1`, `http://localhost` or `http://[::1]`, any port) may post them, on `/api/studies/notes` only.
+
+## Comments on a study
+
+Scout's design Studio (the `design/studio` shell, on `127.0.0.1:43144`) sends each comment left on a study here first. Studio carries it to the session that owns the study, the same way as a note on a screen, and the comment panel shows where it went, its trail and the session's answer.
+
+A session owns a study in one of two ways. Explicit beats inferred.
+
+1. **Explicit.** The agent calls `show_study` when it builds or updates the study. The latest session to call it owns the study; earlier ones stay in its history. Because a subagent shares its parent's MCP server, a claim made inside a subagent belongs to the conversation the operator talks to.
+2. **Inferred.** With no claim, the newest Claude Code or Codex transcript of the last 14 days that wrote, edited or committed files under the study's folder (`design/studio/studies/<name>/`, `app/studies/<name>/` or `views/<name>`) owns it. A Claude subagent's write counts for its parent session.
+
+With no owner, the route answers 404 with `code: "no_owner"` and Studio falls back to starting a new agent with `scout ask`.
+
+The session hears of a comment in up to three ways:
+
+| Path | Harness | How |
+| --- | --- | --- |
+| Live push | Claude Code, started with the channel flag | Each MCP process holds `/api/session-events` open. It turns a comment for its own session into a `notifications/claude/channel` event, which Claude Code puts in the conversation. Scout then waits 45 seconds (`SCOUT_STUDIO_PUSH_GRACE_MS`) for the transcript to show the comment's marker before it delivers it too. |
+| Scout delivery | Claude Code, Codex | `scout session send`, as for screen notes. |
+| Pull | every harness | `feedback` lists the session's notes and comments. Hosts that subscribe to the `scout-studio://notes` resource also get `notifications/resources/updated`. |
+
+To turn on the live push in Claude Code, start it with Studio as a development channel. Channels are a Claude Code research preview: they need a claude.ai login, and a Team or Enterprise organization must allow them.
+
+```sh
+claude --dangerously-load-development-channels server:scout-studio
+```
+
+Without the flag, Claude Code drops the event, and Scout delivers the comment after the grace.
 
 ## Let agents point you at a screen
 
@@ -110,7 +137,8 @@ Studio registers these tools on launch. When the host passes a Claude Code or Co
 | Tool | What the agent gets |
 | --- | --- |
 | `share_screen` | Share a local screenshot and get the session handle. |
-| `feedback` | Read this session’s pinned notes or reply to a specific note. |
+| `feedback` | Read this session’s pinned notes and study comments, or reply to a specific one. A reply shows beside the comment in Studio. |
+| `show_study` | Claim a design Studio study this session built, so comments on it come here. Returns the Studio link. |
 | `screens` | Its recent screenshots, newest first: an id, the size in pixels, the page or file, and what it said around each. |
 | `point` | A link such as `http://localhost:4801/p/p_f5e3a858fe`. The agent gives a screen id (or `latest`), a point `x, y` in pixels of the screenshot, or an area `x, y, w, h`, and `say`. |
 | `pointers` | What it pointed at, whether you opened each, and your replies. |

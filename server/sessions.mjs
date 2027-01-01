@@ -95,7 +95,7 @@ function branchOf(cwd) {
 }
 
 /** Every transcript written in the window: Claude, Codex, Antigravity, Kimi, and subagents. */
-function transcriptsSince(since) {
+export function transcriptsSince(since) {
   const out = [...codexFiles(since), ...extraHarnessFiles(since)];
   let dirs = [];
   try { dirs = fs.readdirSync(CLAUDE_PROJECTS); } catch { return out; }

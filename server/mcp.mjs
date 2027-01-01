@@ -5,7 +5,7 @@
 // Plain JSON-RPC over stdio, one message per line; no dependencies.
 import readline from "node:readline";
 import { callerSession, shareScreen } from "./shared-screens.mjs";
-import { call, ensure } from "./local.mjs";
+import { call, ensure, running } from "./local.mjs";
 import { VIEW_HTML, VIEW_MIME, VIEW_URI } from "./mcp-view.mjs";
 
 const VERSION = "0.2.0";
@@ -25,6 +25,20 @@ export const TOOLS = [
     name: "feedback",
     description: "Read this session's pinned notes, or answer one with its note ID and a reply.",
     inputSchema: { type: "object", properties: { session: sessionInput, note: { type: "string" }, reply: { type: "string" } } },
+  },
+  {
+    name: "show_study",
+    description: "Call this when you build or update a study in Scout's design Studio. It records this conversation as the study's owner, so comments the person leaves on the study in Studio come to you, and returns the Studio link to give them. The latest session to call it for a study owns it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        study: { type: "string", description: "The study's name (its folder under design/studio/studies), a path inside that folder, or its Studio URL." },
+        url: { type: "string", description: "The study's Studio URL, if you opened it at a particular address." },
+        say: { type: "string", description: "What changed, in a sentence, for the person." },
+        label: { type: "string", description: "A short name for you that Studio shows beside sent comments. Default: harness, folder and session." },
+        session: sessionInput,
+      },
+    },
   },
   {
     name: "screens",
@@ -75,9 +89,17 @@ export const TOOLS = [
   },
 ];
 
+export const NOTES_URI = "scout-studio://notes";
 export const RESOURCES = [
   { uri: VIEW_URI, name: "Scout Studio view", description: "This session's screens, or one screen with a spot marked.", mimeType: VIEW_MIME },
+  { uri: NOTES_URI, name: "Scout Studio notes", description: "Notes and study comments the person left for this session. Subscribe to hear when one arrives; reading does not mark them read.", mimeType: "application/json" },
 ];
+
+export const INSTRUCTIONS = [
+  "Scout Studio shows the person the screenshots this session took. To show them something precise, call `point` with the spot and what to say, and give them the link it returns, instead of describing where to look.",
+  "When you build or update a study in Scout's design Studio, call `show_study` so the person's comments on it come back to this session, and give them the link it returns.",
+  "A comment the person leaves can arrive as <channel source=\"scout-studio\" note_id=\"…\">. Act on it, then answer with `feedback` (note and reply) so the answer shows beside the comment in Studio.",
+].join(" ");
 
 const hostArg = process.argv.indexOf("--host");
 const configuredHost = hostArg >= 0 ? process.argv[hostArg + 1] : undefined;
@@ -115,9 +137,22 @@ async function run(name, args = {}) {
   }
   if (!sid) throw Error("Pass this conversation's session ID, or use share_screen first and keep its returned handle.");
   const base = await ensure();
+  if (name === "show_study") {
+    const r = await call(base, "POST", "/api/studies", {
+      study: args.study || args.url, url: args.url, say: args.say, label: args.label,
+      session: sid, harness: host || "agent", cwd: process.cwd(),
+    });
+    const before = r.history?.[0];
+    return text([
+      r.link,
+      "",
+      `Give the person this link. Comments they leave on the study "${r.key}" in Studio now come to this session (${r.owner.label}).`,
+      before ? `It was ${before.label}'s before.` : null,
+      host === "claude" ? "They arrive live if Claude Code loaded scout-studio as a channel; otherwise Scout delivers them here, and `feedback` always lists them." : "Scout delivers them here, and `feedback` always lists them.",
+    ].filter((x) => x !== null).join("\n"), { kind: "study", base, session: sid, ...r });
+  }
   if (name === "feedback") {
-    const data = await call(base, "POST", "/api/feedback", { session: sid, note: args.note, reply: args.reply });
-    return text(JSON.stringify(data.notes), data);
+    const data = await call(base, "POST", "/api/feedback", { session: sid, note: args.note, reply: args.reply });    return text(JSON.stringify(data.notes), data);
   }
   if (name === "screens") {
     const { screens } = await call(base, "GET", `/api/screens?session=${encodeURIComponent(sid)}&limit=${Number(args.limit) || 12}`);
@@ -158,23 +193,52 @@ async function run(name, args = {}) {
   throw new Error(`no tool ${name}`);
 }
 
+/** This process's own conversation and harness, from what the host put in its environment. */
+function own(env = process.env) {
+  const host = configuredHost || (env.CODEX_THREAD_ID ? "codex" : env.CLAUDE_CODE_SESSION_ID ? "claude" : "");
+  let session = null;
+  try { session = callerSession(undefined, env, host); } catch {}
+  return { host, session };
+}
+
+/** Resource URIs the host subscribed to. */
+export const subscribed = new Set();
+
+async function readNotes() {
+  const { session } = own();
+  if (!session) return [];
+  const base = await ensure();
+  return (await call(base, "GET", `/api/session-notes?session=${encodeURIComponent(session)}`)).notes;
+}
+
 /** The answer to one JSON-RPC request (an object to send), or undefined for a notification. */
-export async function answer(m, tools = run) {
+export async function answer(m, tools = run, notes = readNotes) {
   if (!m || m.id === undefined) return undefined;
   try {
     if (m.method === "initialize") {
       return { id: m.id, result: {
         protocolVersion: m.params?.protocolVersion || "2025-06-18",
-        capabilities: { tools: {}, resources: {} },
+        // claude/channel: Claude Code, when started with this server as a channel, puts each
+        // pushed note into the conversation. Every other host ignores it.
+        capabilities: { tools: {}, resources: { subscribe: true }, experimental: { "claude/channel": {} } },
         serverInfo: { name: "scout-studio", version: VERSION },
-        instructions: "Scout Studio shows the person the screenshots this session took. To show them something precise, call `point` with the spot and what to say, and give them the link it returns, instead of describing where to look.",
+        instructions: INSTRUCTIONS,
       } };
     }
     if (m.method === "ping") return { id: m.id, result: {} };
     if (m.method === "tools/list") return { id: m.id, result: { tools: TOOLS } };
     if (m.method === "resources/list") return { id: m.id, result: { resources: RESOURCES } };
     if (m.method === "resources/templates/list") return { id: m.id, result: { resourceTemplates: [] } };
+    if (m.method === "resources/subscribe" || m.method === "resources/unsubscribe") {
+      const uri = m.params?.uri;
+      if (uri !== NOTES_URI) return { id: m.id, error: { code: -32002, message: `no resource ${uri} to subscribe to` } };
+      if (m.method === "resources/subscribe") subscribed.add(uri); else subscribed.delete(uri);
+      return { id: m.id, result: {} };
+    }
     if (m.method === "resources/read") {
+      if (m.params?.uri === NOTES_URI) {
+        return { id: m.id, result: { contents: [{ uri: NOTES_URI, mimeType: "application/json", text: JSON.stringify(await notes()) }] } };
+      }
       if (m.params?.uri !== VIEW_URI) return { id: m.id, error: { code: -32002, message: `no resource ${m.params?.uri}` } };
       return { id: m.id, result: { contents: [{ uri: VIEW_URI, mimeType: VIEW_MIME, text: VIEW_HTML, _meta: { ui: { prefersBorder: true } } }] } };
     }
@@ -193,12 +257,89 @@ export async function answer(m, tools = run) {
 
 const out = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 
+/**
+ * The MCP notifications for one note that arrived for this session: a Claude Code channel event
+ * (Claude Code only), and a resource update when the host subscribed to the notes resource.
+ */
+export function notificationsFor(note, { host, subs = subscribed }) {
+  const msgs = [];
+  if (host === "claude") {
+    const meta = { note_id: note.id, kind: note.kind || "screen" };
+    if (note.study) meta.study = note.study;
+    msgs.push({ method: "notifications/claude/channel", params: { content: note.text, meta } });
+  }
+  if (subs.has(NOTES_URI)) msgs.push({ method: "notifications/resources/updated", params: { uri: NOTES_URI } });
+  return msgs;
+}
+
+/** Read an event stream; calls onEvent(name, data) for each event. Resolves when it ends. */
+export async function readEvents(body, onEvent) {
+  const dec = new TextDecoder();
+  let buf = "";
+  for await (const chunk of body) {
+    buf += dec.decode(chunk, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      let name = "message", data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) name = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (data) { try { onEvent(name, JSON.parse(data)); } catch {} }
+    }
+  }
+}
+
+/**
+ * Hold the running Scout Studio's event stream for this session open, and turn each new note into
+ * MCP notifications. Doesn't start a Studio: with none running, no note can arrive. Reconnects.
+ */
+export function listen({ session, host, send = out, find = running, stop = { stopped: false } }) {
+  if (!session) return stop;
+  let wait = 2e3;
+  const loop = async () => {
+    while (!stop.stopped) {
+      try {
+        const port = await find();
+        if (port) {
+          const res = await fetch(`http://localhost:${port}/api/session-events?session=${encodeURIComponent(session)}&host=${encodeURIComponent(host || "")}`);
+          if (res.ok && res.body) {
+            wait = 2e3;
+            await readEvents(res.body, (name, data) => {
+              if (name === "note") for (const msg of notificationsFor(data, { host })) send(msg);
+            });
+          }
+        }
+      } catch {}
+      if (stop.stopped) break;
+      await new Promise((r) => setTimeout(r, wait).unref?.());
+      wait = Math.min(60e3, wait * 2);
+    }
+  };
+  loop();
+  return stop;
+}
+
 export function serveMcp() {
   const rl = readline.createInterface({ input: process.stdin });
+  let listening = false, pending = 0, closed = false;
+  const stop = { stopped: false };
+  const done = () => { if (closed && !pending) process.exit(0); };
+  // the host closed stdin: it is gone, so the open event stream mustn't keep this process alive
+  rl.on("close", () => { closed = true; stop.stopped = true; done(); });
   rl.on("line", async (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return; }
-    const reply = await answer(m);
-    if (reply) out(reply);
+    if (m?.method === "notifications/initialized" && !listening) {
+      listening = true;
+      listen({ ...own(), stop });
+    }
+    pending++;
+    try {
+      const reply = await answer(m);
+      if (reply) out(reply);
+    } finally { pending--; done(); }
   });
 }
